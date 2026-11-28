@@ -8,24 +8,13 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDate, Utc};
 use mxbot_common::{
-    format,
     matrix_sdk::{
-        attachment::AttachmentConfig,
-        room::reply::{EnforceThread, Reply},
-        ruma::{
-            events::{
-                reaction::ReactionEventContent,
-                relation::Annotation,
-                room::message::{
-                    AddMentions, ReplacementMetadata, ReplyWithinThread, RoomMessageEventContent,
-                },
-                Mentions,
-            },
-            OwnedEventId, OwnedRoomId, OwnedUserId,
-        },
+        ruma::{OwnedEventId, OwnedRoomId},
         Room,
     },
-    send, Bot,
+    reaction,
+    send::{self, SendKey},
+    Bot,
 };
 use tokio::sync::Mutex;
 use tracing::{error, info, warn};
@@ -226,15 +215,8 @@ impl House {
                 card.event_id.parse::<OwnedEventId>(),
                 mime.parse::<mime::Mime>(),
             ) {
-                let config = AttachmentConfig::new().reply(Some(Reply {
-                    event_id,
-                    enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
-                    add_mentions: AddMentions::No,
-                }));
-                if let Err(e) = room
-                    .send_attachment(file_name, &content_type, data, config)
-                    .await
-                {
+                let message = crate::outgoing::photo(file_name, content_type, data, &event_id);
+                if let Err(e) = send::post(&room, &message, &SendKey::fresh()).await {
                     warn!("Could not post photo for #{id} to Matrix: {e}");
                 }
             }
@@ -258,18 +240,14 @@ impl House {
             );
             return;
         };
-        let (mut plain, mut html) = {
+        let (plain, html) = {
             let state = self.inner.store.read().await;
             self.render_card(task, &state)
         };
-        let mut mentions = Mentions::new();
-        if task.priority == Priority::Urgent && self.settings().urgent_pings_room {
-            plain = format!("@room {plain}");
-            html = format!("@room {html}");
-            mentions.room = true;
-        }
-        let content = RoomMessageEventContent::text_html(plain, html).add_mentions(mentions);
-        match send::send_with_retry(&room, content).await {
+        let ping_room = task.priority == Priority::Urgent && self.settings().urgent_pings_room;
+        let message = crate::outgoing::card(plain, html, ping_room);
+        let key = SendKey::fresh();
+        match send::post(&room, &message, &key).await {
             Ok(event_id) => {
                 self.inner
                     .store
@@ -281,12 +259,10 @@ impl House {
                         },
                     )
                     .await;
-                for key in ["✋", "✅"] {
-                    let reaction = ReactionEventContent::new(Annotation::new(
-                        event_id.clone(),
-                        key.to_owned(),
-                    ));
-                    if let Err(e) = room.send(reaction).await {
+                let keys = ["✋", "✅"];
+                let sent = reaction::buttons(&room, &event_id, &keys, &key.part("buttons")).await;
+                for (key, sent) in keys.iter().zip(sent) {
+                    if let Err(e) = sent {
                         warn!("Could not add {key} to card #{}: {e}", task.id);
                     }
                 }
@@ -316,14 +292,8 @@ impl House {
         else {
             return;
         };
-        let content = RoomMessageEventContent::text_html(rendered.0, rendered.1)
-            // An urgent card mentioned @room when posted; saying so keeps the
-            // edit from notifying anyone again.
-            .make_replacement(ReplacementMetadata::new(
-                event_id,
-                Some(Mentions::with_room_mention()),
-            ));
-        if let Err(e) = send::send_with_retry(&room, content).await {
+        let edit = crate::outgoing::card_edit(rendered.0, rendered.1, &event_id);
+        if let Err(e) = send::post(&room, &edit, &SendKey::fresh()).await {
             warn!("Could not update card #{id}: {e}");
         }
     }
@@ -346,14 +316,8 @@ impl House {
             .clone()
             .into_iter()
             .collect();
-        let mut content = format::mentionify_with_names(text, &names);
-        content.mentions = Some(Mentions::with_user_ids(
-            notify
-                .iter()
-                .filter_map(|u| OwnedUserId::try_from(u.as_str()).ok()),
-        ));
-        let content = send::in_thread(content, root.clone(), root);
-        if let Err(e) = send::send_with_retry(&room, content).await {
+        let note = crate::outgoing::thread_note(text, &names, &notify, &root);
+        if let Err(e) = send::post(&room, &note, &SendKey::fresh()).await {
             warn!("Could not post a note on #{}: {e}", task.id);
         }
     }

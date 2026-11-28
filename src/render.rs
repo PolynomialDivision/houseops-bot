@@ -365,7 +365,7 @@ pub fn digest(state: &State, today: NaiveDate, stale_days: u32) -> Digest {
 }
 
 /// The daily check-in. Assignees of overdue and stuck tasks are mentioned;
-/// the text is raw MXIDs for `format::mentionify_with_names`.
+/// the text is raw MXIDs, made pills by `outgoing::digest`.
 pub fn digest_message(d: &Digest, state: &State, today: NaiveDate) -> String {
     let mut lines = vec!["🏠 **House check-in**".to_owned()];
     let who = |t: &Task| {

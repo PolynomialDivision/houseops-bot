@@ -5,7 +5,7 @@
 //! posts. The last posting day is stored, so nothing is posted twice.
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use mxbot_common::{config::TimeOfDay, format, send};
+use mxbot_common::{config::TimeOfDay, send};
 use tokio::time::{interval, MissedTickBehavior};
 use tracing::{info, warn};
 
@@ -89,8 +89,8 @@ async fn daily(house: &House, today: NaiveDate, stale_days: u32) {
     };
     let Some(room) = house.room() else { return };
     // Mentions notify the assignees named in it. That is the point.
-    let content = format::mentionify_with_names(&text, &names);
-    match send::send_with_retry(&room, content).await {
+    let message = crate::outgoing::digest(&text, &names);
+    match send::post(&room, &message, &send::SendKey::fresh()).await {
         Ok(_) => info!("Daily check-in posted ({} task(s))", ids.len()),
         Err(e) => warn!("Could not post the daily check-in: {e}"),
     }
@@ -111,10 +111,8 @@ async fn weekly(house: &House, today: NaiveDate) {
     let (Some(text), Some(room)) = (text, house.room()) else {
         return;
     };
-    let mut content = format::mentionify_with_names(&text, &names);
-    // Thanks by name, without a notification for everyone thanked.
-    content.mentions = Some(mxbot_common::matrix_sdk::ruma::events::Mentions::new());
-    if let Err(e) = send::send_with_retry(&room, content).await {
+    let message = crate::outgoing::weekly(&text, &names);
+    if let Err(e) = send::post(&room, &message, &send::SendKey::fresh()).await {
         warn!("Could not post the weekly summary: {e}");
     }
 }

@@ -2,6 +2,7 @@ mod config;
 mod house;
 mod matrix;
 mod model;
+mod outgoing;
 mod parse;
 mod reminders;
 mod render;

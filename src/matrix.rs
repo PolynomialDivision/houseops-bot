@@ -16,14 +16,10 @@ use mxbot_common::{
         media::{MediaFormat, MediaRequestParameters},
         ruma::{
             events::{
-                reaction::{OriginalSyncReactionEvent, ReactionEventContent},
-                relation::Annotation,
+                reaction::OriginalSyncReactionEvent,
                 room::{
                     member::{MembershipState, OriginalSyncRoomMemberEvent},
-                    message::{
-                        MessageType, OriginalSyncRoomMessageEvent, Relation,
-                        RoomMessageEventContent,
-                    },
+                    message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
                     redaction::OriginalSyncRoomRedactionEvent,
                     MediaSource,
                 },
@@ -523,7 +519,7 @@ async fn web_link(house: &House, room: &Room, ev: &OriginalSyncRoomMessageEvent,
     match dm {
         Some(dm) => {
             if let Err(e) =
-                send::send_with_retry(&dm, RoomMessageEventContent::text_plain(text)).await
+                send::post(&dm, &crate::outgoing::direct(text), &send::SendKey::fresh()).await
             {
                 warn!("Could not send web link to {sender}: {e}");
                 reply(house, room, ev, "😕 I couldn't message you directly.\n💬 Open a direct chat with me and send !web there.").await;
@@ -550,8 +546,8 @@ async fn web_link(house: &House, room: &Room, ev: &OriginalSyncRoomMessageEvent,
 }
 
 async fn acknowledge(room: &Room, event_id: &OwnedEventId) {
-    let reaction = ReactionEventContent::new(Annotation::new(event_id.clone(), "👍".to_owned()));
-    if let Err(e) = room.send(reaction).await {
+    let key = send::SendKey::new("houseops:ack", event_id);
+    if let Err(e) = mxbot_common::reaction::react(room, event_id, "👍", &key).await {
         warn!("Could not acknowledge {event_id}: {e}");
     }
 }
@@ -563,12 +559,8 @@ async fn reply(_house: &House, room: &Room, ev: &OriginalSyncRoomMessageEvent, t
 }
 
 async fn reply_html(room: &Room, ev: &OriginalSyncRoomMessageEvent, plain: String, html: String) {
-    let mut content = RoomMessageEventContent::notice_html(plain, html);
-    if matches!(ev.content.relates_to, Some(Relation::Thread(_))) {
-        let root = send::thread_root(ev);
-        content = send::in_thread(content, root, ev.event_id.clone());
-    }
-    if let Err(e) = send::send_with_retry(room, content).await {
+    let message = crate::outgoing::reply(ev, plain, html);
+    if let Err(e) = send::post(room, &message, &send::SendKey::fresh()).await {
         warn!("Could not reply in {}: {e}", room.room_id());
     }
 }
@@ -596,7 +588,7 @@ fn is_done(key: &str) -> bool {
 }
 
 async fn on_reaction(house: &House, ev: &OriginalSyncReactionEvent) {
-    let Annotation { event_id, key, .. } = &ev.content.relates_to;
+    let (event_id, key) = (&ev.content.relates_to.event_id, &ev.content.relates_to.key);
     let Some(id) = house.store().read().await.task_by_card(event_id.as_str()) else {
         return;
     };
