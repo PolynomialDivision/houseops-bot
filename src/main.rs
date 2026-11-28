@@ -9,8 +9,8 @@ mod store;
 mod web;
 
 use anyhow::{Context, Result};
-use mxbot_common::{settings::Settings, Bot};
-use tracing::{error, info, warn};
+use mxbot_common::{settings::Settings, supervise::supervise, Bot};
+use tracing::{info, warn};
 
 use crate::{config::Config, house::House, store::Store};
 
@@ -55,17 +55,43 @@ async fn main() -> Result<()> {
         );
     }
 
-    if let Some(web) = config.web {
-        let house = house.clone();
-        tokio::spawn(async move {
-            if let Err(e) = web::run(house, web.bind_addr).await {
-                error!("Web interface stopped: {e:#}");
-            }
-        });
+    spawn_background(&house, config.web);
+
+    bot.run().await
+}
+
+/// The web interface and the reminders, supervised: if either ends, fails or panics, the bot
+/// exits and the container is restarted, instead of running on without it.
+fn spawn_background(house: &House, web: Option<config::WebConfig>) {
+    if let Some(web) = web {
+        supervise("web interface", web::run(house.clone(), web.bind_addr));
     } else {
         info!("No [web] section, web interface disabled");
     }
-    tokio::spawn(reminders::run(house));
+    supervise("reminders", reminders::run(house.clone()));
+}
 
-    bot.run().await
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_web_interface_and_the_reminders_are_supervised() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let config = toml::from_str("room_id = \"!room:example.org\"").unwrap();
+        let house = House::offline(store, config, None).await;
+        let web = config::WebConfig {
+            bind_addr: "127.0.0.1:0".to_owned(),
+            public_url: "https://house.example.org".to_owned(),
+        };
+        spawn_background(&house, Some(web));
+        let tasks: Vec<String> = mxbot_common::supervise::snapshot()
+            .into_iter()
+            .map(|task| task.name)
+            .collect();
+        for name in ["web interface", "reminders"] {
+            assert!(tasks.iter().any(|t| t == name), "{name} in {tasks:?}");
+        }
+    }
 }
