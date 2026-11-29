@@ -9,24 +9,18 @@
 
 use chrono::Utc;
 use mxbot_common::{
-    admin::Dispatch,
+    dispatch::{Event, InboundBuilder, Kind, Member, Reaction, Redaction, Rooms, Said},
     format,
     matrix_sdk::{
-        deserialized_responses::EncryptionInfo,
         media::{MediaFormat, MediaRequestParameters},
         ruma::{
-            events::{
-                reaction::OriginalSyncReactionEvent,
-                room::{
-                    member::{MembershipState, OriginalSyncRoomMemberEvent},
-                    message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
-                    redaction::OriginalSyncRoomRedactionEvent,
-                    MediaSource,
-                },
+            events::room::{
+                message::{MessageType, OriginalSyncRoomMessageEvent, Relation},
+                MediaSource,
             },
             OwnedEventId, OwnedUserId,
         },
-        Room, RoomState,
+        Room,
     },
     private, send,
 };
@@ -42,82 +36,71 @@ use crate::{
 /// Largest photo taken over from Matrix (bytes).
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
-pub fn install_handlers(house: &House) {
-    let client = house.bot().client.clone();
-    {
-        let house = house.clone();
-        client.add_event_handler(
-            move |ev: OriginalSyncRoomMessageEvent,
-                  room: Room,
-                  encryption: Option<EncryptionInfo>| {
-                let house = house.clone();
-                async move {
-                    if room.state() != RoomState::Joined || ev.sender == house.bot().user_id {
-                        return;
-                    }
-                    if house
-                        .bot()
-                        .admin
-                        .handle(&room, &ev, encryption.as_ref())
-                        .await
-                        == Dispatch::Handled
-                    {
-                        return;
-                    }
-                    tokio::spawn(async move {
-                        if let Err(e) = on_message(&house, &room, &ev).await {
-                            error!("Handling message {}: {e:#}", ev.event_id);
-                        }
-                    });
-                }
-            },
-        );
-    }
-    {
-        let house = house.clone();
-        client.add_event_handler(move |ev: OriginalSyncReactionEvent, room: Room| {
-            let house = house.clone();
+/// What the bot receives (the admin console runs in the pipeline): messages in the house room,
+/// and in a direct chat from someone who is in the house room right now (asked of the server)
+/// or an admin; taps, their redactions and leaves only in the house room.
+pub fn inbound(house: &House) -> InboundBuilder {
+    let (rooms, messages, reactions, members, redactions) = (
+        house.clone(),
+        house.clone(),
+        house.clone(),
+        house.clone(),
+        house.clone(),
+    );
+    house
+        .bot()
+        .inbound()
+        .rooms(Rooms::check_kind(move |event: Event, kind: Kind| {
+            let house = rooms.clone();
             async move {
-                if room.state() == RoomState::Joined
-                    && ev.sender != house.bot().user_id
-                    && room.room_id() == house.room_id()
-                {
-                    tokio::spawn(async move { on_reaction(&house, &ev).await });
+                if event.room.room_id() == house.room_id() {
+                    return true;
+                }
+                matches!(kind, Kind::Message)
+                    && (house.bot().is_admin(&event.sender)
+                        || matches!(
+                            private::is_joined_now(
+                                &house.bot().client,
+                                house.room_id(),
+                                &event.sender
+                            )
+                            .await,
+                            Ok(true)
+                        ))
+            }
+        }))
+        .on_message(move |event: Event, _: Said| {
+            let house = messages.clone();
+            async move {
+                let Some(ev) = event.message_event() else {
+                    return;
+                };
+                if let Err(e) = on_message(&house, &event.room, &ev).await {
+                    error!("Handling message {}: {e:#}", ev.event_id);
                 }
             }
-        });
-    }
-    {
-        // Leaving (or being removed from) the house room ends every web
-        // sign-in of that person.
-        let house = house.clone();
-        client.add_event_handler(move |ev: OriginalSyncRoomMemberEvent, room: Room| {
-            let house = house.clone();
+        })
+        .on_reaction(move |event: Event, reaction: Reaction| {
+            let house = reactions.clone();
+            async move { on_reaction(&house, &event, &reaction).await }
+        })
+        .on_member(move |_: Event, member: Member| {
+            // Leaving (or being removed from) the house room ends every web sign-in of that
+            // person.
+            let house = members.clone();
             async move {
-                let gone = matches!(
-                    ev.content.membership,
-                    MembershipState::Leave | MembershipState::Ban
-                );
-                if gone && room.room_id() == house.room_id() {
-                    let n = house.store().revoke_sessions(ev.state_key.as_str()).await;
+                if member.gone() {
+                    let n = house.store().revoke_sessions(member.user.as_str()).await;
                     if n > 0 {
                         info!("Ended {n} web session(s) of someone who left the house room");
                     }
                 }
             }
-        });
-    }
-    {
-        let house = house.clone();
-        client.add_event_handler(move |ev: OriginalSyncRoomRedactionEvent, room: Room| {
-            let house = house.clone();
-            async move {
-                if room.room_id() == house.room_id() && ev.sender != house.bot().user_id {
-                    tokio::spawn(async move { on_redaction(&house, &ev).await });
-                }
-            }
-        });
-    }
+        })
+        .on_redaction(move |_: Event, redaction: Redaction| {
+            let house = redactions.clone();
+            async move { on_redaction(&house, redaction).await }
+        })
 }
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -153,23 +136,11 @@ async fn on_message(
     room: &Room,
     ev: &OriginalSyncRoomMessageEvent,
 ) -> anyhow::Result<()> {
-    // An edited message arrives as a new event ("* new text"); treating it
-    // as a comment or command would duplicate or repeat it.
-    if matches!(ev.content.relates_to, Some(Relation::Replacement(_))) {
-        return Ok(());
-    }
+    // An edit is no message (the pipeline hands it to no one here); outside the house room
+    // only people in it and admins reach this (the pipeline's room check).
     let in_house = room.room_id() == house.room_id();
     if in_house {
         remember_sender(house, room, &ev.sender).await;
-    } else if !house.bot().is_admin(&ev.sender)
-        && !matches!(
-            private::is_joined_now(&house.bot().client, house.room_id(), &ev.sender).await,
-            Ok(true)
-        )
-    {
-        // Outside the house room (a direct chat), only people who are in
-        // the house room right now may use the bot: asked of the server.
-        return Ok(());
     }
     let thread = if in_house {
         thread_task(house, ev).await
@@ -587,12 +558,12 @@ fn is_done(key: &str) -> bool {
     matches!(base_emoji(key).as_str(), "✅" | "✔" | "☑")
 }
 
-async fn on_reaction(house: &House, ev: &OriginalSyncReactionEvent) {
-    let (event_id, key) = (&ev.content.relates_to.event_id, &ev.content.relates_to.key);
+async fn on_reaction(house: &House, event: &Event, reaction: &Reaction) {
+    let (event_id, key) = (&reaction.target, &reaction.key);
     let Some(id) = house.store().read().await.task_by_card(event_id.as_str()) else {
         return;
     };
-    let sender = ev.sender.as_str();
+    let sender = event.sender.as_str();
     let result = if is_claim(key) {
         let assignee = house.store().read().await.tasks[&id].assignee.clone();
         // Taking over someone else's task goes through !assign, deliberately.
@@ -602,7 +573,7 @@ async fn on_reaction(house: &House, ev: &OriginalSyncReactionEvent) {
         house
             .store()
             .remember_claim(
-                ev.event_id.to_string(),
+                event.event_id.to_string(),
                 ClaimReaction {
                     task: id,
                     user_id: sender.to_owned(),
@@ -635,8 +606,8 @@ async fn on_reaction(house: &House, ev: &OriginalSyncReactionEvent) {
 }
 
 /// A retracted ✋ gives the task back, if that person still has it.
-async fn on_redaction(house: &House, ev: &OriginalSyncRoomRedactionEvent) {
-    let Some(redacted) = ev.content.redacts.clone().or_else(|| ev.redacts.clone()) else {
+async fn on_redaction(house: &House, redaction: Redaction) {
+    let Some(redacted) = redaction.target else {
         return;
     };
     let Some(claim) = house.store().take_claim(redacted.as_str()).await else {

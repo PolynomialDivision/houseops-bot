@@ -8,7 +8,7 @@ use mxbot_common::{
         events::room::message::RoomMessageEventContentWithoutRelation,
         events::AnySyncTimelineEvent, serde::Raw, EventId, RoomId, UserId,
     },
-    testing::{events, security, sync_timeline, wiremock, Homeserver},
+    testing::{deliver, events, security, wiremock, Homeserver},
     Bot,
 };
 use serde_json::json;
@@ -26,6 +26,7 @@ struct Bench {
     server: Homeserver,
     bot: Bot,
     house: House,
+    inbound: mxbot_common::dispatch::Inbound,
     _dir: tempfile::TempDir,
 }
 
@@ -80,11 +81,12 @@ async fn houseops_bot() -> Bench {
     .unwrap();
     let config = toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap();
     let house = House::new(bot.clone(), store, config, None, settings).unwrap();
-    matrix::install_handlers(&house);
+    let inbound = matrix::inbound(&house).start().await.unwrap();
     Bench {
         server,
         bot,
         house,
+        inbound,
         _dir: dir,
     }
 }
@@ -92,14 +94,14 @@ async fn houseops_bot() -> Bench {
 impl Bench {
     /// `events` in `room`, one sync, handled.
     async fn deliver(&self, room_id: &str, events: Vec<Raw<AnySyncTimelineEvent>>) {
-        sync_timeline(
+        deliver(
             self.server.server(),
             &self.bot.client,
+            &self.inbound,
             room(room_id),
             events,
         )
         .await;
-        self.server.settle().await;
     }
 
     /// The bot's messages that are no edits, as (room, first line), in order.
@@ -321,4 +323,18 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
         .session_user(&token, Utc::now())
         .await
         .is_none());
+}
+
+#[tokio::test]
+async fn a_task_the_server_sends_twice_is_created_once() {
+    let bench = houseops_bot().await;
+    let asked = || {
+        from(HOUSE, ALICE)
+            .text_msg("!task Fix the tap")
+            .event_id(event_id!("$create"))
+            .into_raw_sync()
+    };
+    bench.deliver(HOUSE, vec![asked()]).await;
+    bench.deliver(HOUSE, vec![asked()]).await;
+    assert_eq!(bench.house.store().read().await.tasks.len(), 1);
 }

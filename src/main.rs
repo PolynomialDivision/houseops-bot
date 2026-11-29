@@ -17,6 +17,7 @@ use crate::{config::Config, house::House, store::Store};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    mxbot_common::health::check_if_asked();
     mxbot_common::logging::init("houseops_bot");
 
     let config: Config =
@@ -45,7 +46,7 @@ async fn main() -> Result<()> {
         .map(|w| w.public_url.trim_end_matches('/').to_owned());
     let house = House::new(bot.clone(), store, config.house, public_url, settings)?;
 
-    matrix::install_handlers(&house);
+    matrix::inbound(&house).start().await?;
 
     info!("Starting sync...");
     bot.initial_sync().await;
