@@ -73,6 +73,9 @@ fn spawn_background(house: &House, web: Option<config::WebConfig>) {
 }
 
 #[cfg(test)]
+mod inbound_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
