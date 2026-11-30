@@ -759,3 +759,55 @@ async fn a_command_while_the_server_cannot_say_whether_she_is_in_the_house_is_an
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert_eq!(answers[0].0, ELSEWHERE);
 }
+
+/// `!web` twice while she has not joined the chat the first one opened: both links go into that
+/// chat, no second `createRoom`.
+#[tokio::test]
+async fn two_sign_in_links_before_she_joins_go_into_one_chat() {
+    let bench = with_web().await;
+    // her old chat is not encrypted (the server says so): the first `!web` opens a new one
+    bench
+        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-first"))])
+        .await;
+    assert_eq!(asked(&bench, "POST", "/createRoom").await, 1);
+    // the sync brings the new chat as her direct chat; she is invited, not joined
+    bench
+        .server
+        .direct(&bench.bot, room(SECOND), &UserId::parse(ALICE).unwrap())
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path(format!(
+            "/_matrix/client/v3/rooms/{SECOND}/state"
+        )))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([
+            {"type": "m.room.member", "state_key": mxbot_common::testing::BOT_USER,
+             "sender": mxbot_common::testing::BOT_USER, "content": {"membership": "join"},
+             "event_id": "$m-bot", "origin_server_ts": 0},
+            {"type": "m.room.member", "state_key": ALICE,
+             "sender": mxbot_common::testing::BOT_USER, "content": {"membership": "invite"},
+             "event_id": "$m-alice", "origin_server_ts": 0},
+            {"type": "m.room.encryption", "state_key": "", "sender": mxbot_common::testing::BOT_USER,
+             "content": {"algorithm": "m.megolm.v1.aes-sha2"}, "event_id": "$enc",
+             "origin_server_ts": 0},
+        ])))
+        .with_priority(1)
+        .mount(bench.server.server().server())
+        .await;
+    bench
+        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-second"))])
+        .await;
+    assert_eq!(
+        asked(&bench, "POST", "/createRoom").await,
+        1,
+        "no second chat"
+    );
+    assert_eq!(
+        bench.answers().await,
+        [
+            (SECOND.to_owned(), LINK.to_owned()),
+            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned()),
+            (SECOND.to_owned(), LINK.to_owned()),
+            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned()),
+        ]
+    );
+}

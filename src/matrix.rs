@@ -512,8 +512,9 @@ async fn web_link(
         return Outcome::Done;
     }
     // Never post the link in a shared room: only in her private chat with the bot (the one
-    // verdict: just the bot and this person, encrypted), this one or another; while the server
-    // cannot say, nowhere: the command comes again.
+    // verdict: just the bot and this person, encrypted), this one or another, or one the bot
+    // opened that waits for her to join; while the server cannot say, nowhere: the command
+    // comes again.
     let chats = private::Chats::new(
         house.bot().client.clone(),
         house.bot().privacy(),
@@ -524,9 +525,12 @@ async fn web_link(
         Privacy::Private => (Some(room.clone()), true),
         Privacy::Unknown => return Outcome::RetryIn(private::ASK_AGAIN),
         Privacy::NotPrivate(_) => match chats.open(&ev.sender).await {
-            Ok(Opened::Existing(dm) | Opened::Reinvited(dm) | Opened::Created(dm)) => {
-                (Some(dm), false)
-            }
+            Ok(
+                Opened::Existing(dm)
+                | Opened::Reinvited(dm)
+                | Opened::Waiting(dm)
+                | Opened::Created(dm),
+            ) => (Some(dm), false),
             Ok(Opened::Unsure) => return Outcome::RetryIn(private::ASK_AGAIN),
             Err(e) => {
                 warn!("Could not open a direct chat with {sender}: {e:#}");
