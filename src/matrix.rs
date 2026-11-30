@@ -9,7 +9,10 @@
 
 use chrono::Utc;
 use mxbot_common::{
-    dispatch::{Event, InboundBuilder, Kind, Member, Reaction, Redaction, Rooms, Said},
+    dispatch::{
+        Call, Command as Called, Event, InboundBuilder, Kind, Member, Reaction, Redaction, Rooms,
+        Said,
+    },
     format,
     matrix_sdk::{
         media::{MediaFormat, MediaRequestParameters},
@@ -40,7 +43,8 @@ const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 /// and in a direct chat from someone who is in the house room right now (asked of the server)
 /// or an admin; taps, their redactions and leaves only in the house room.
 pub fn inbound(house: &House) -> InboundBuilder {
-    let (rooms, messages, reactions, members, redactions) = (
+    let (rooms, commands, messages, reactions, members, redactions) = (
+        house.clone(),
         house.clone(),
         house.clone(),
         house.clone(),
@@ -50,13 +54,14 @@ pub fn inbound(house: &House) -> InboundBuilder {
     house
         .bot()
         .inbound()
+        .commands(parse::COMMANDS)
         .rooms(Rooms::check_kind(move |event: Event, kind: Kind| {
             let house = rooms.clone();
             async move {
                 if event.room.room_id() == house.room_id() {
                     return true;
                 }
-                matches!(kind, Kind::Message)
+                matches!(kind, Kind::Message | Kind::Command)
                     && (house.bot().is_admin(&event.sender)
                         || matches!(
                             private::is_joined_now(
@@ -69,13 +74,26 @@ pub fn inbound(house: &House) -> InboundBuilder {
                         ))
             }
         }))
+        .on_command(move |event: Event, called: Called| {
+            let house = commands.clone();
+            async move {
+                let (Some(ev), Call::Run { spec, rest, .. }) = (event.message_event(), called.call)
+                else {
+                    return;
+                };
+                let command = parse::command(spec.name, &rest);
+                if let Err(e) = on_message(&house, &event.room, &ev, Some(command)).await {
+                    error!("Handling command {}: {e:#}", ev.event_id);
+                }
+            }
+        })
         .on_message(move |event: Event, _: Said| {
             let house = messages.clone();
             async move {
                 let Some(ev) = event.message_event() else {
                     return;
                 };
-                if let Err(e) = on_message(&house, &event.room, &ev).await {
+                if let Err(e) = on_message(&house, &event.room, &ev, None).await {
                     error!("Handling message {}: {e:#}", ev.event_id);
                 }
             }
@@ -131,10 +149,12 @@ async fn remember_sender(house: &House, room: &Room, sender: &OwnedUserId) {
     }
 }
 
+/// A message, or a command of [`parse::COMMANDS`] (`command`).
 async fn on_message(
     house: &House,
     room: &Room,
     ev: &OriginalSyncRoomMessageEvent,
+    command: Option<Command>,
 ) -> anyhow::Result<()> {
     // An edit is no message (the pipeline hands it to no one here); outside the house room
     // only people in it and admins reach this (the pipeline's room check).
@@ -199,7 +219,7 @@ async fn on_message(
         _ => return Ok(()),
     };
 
-    let Some(command) = parse::parse_command(body) else {
+    let Some(command) = command else {
         // Anything else said in a task's thread is a comment on it.
         if let Some(id) = thread {
             let text = strip_reply_fallback(body);

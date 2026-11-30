@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
+use mxbot_common::command::{Commands, Parsed, Spec};
 
 use crate::{
     config::HouseConfig,
@@ -127,96 +128,118 @@ fn clear_word(s: &str) -> bool {
     )
 }
 
-/// Parse a message starting with `!`. `None` for anything that is not ours
-/// (other bots' commands pass through untouched).
-pub fn parse_command(body: &str) -> Option<Command> {
-    let body = body.trim();
-    let rest = body.strip_prefix('!')?;
-    let (verb, args) = match rest.split_once(char::is_whitespace) {
-        Some((v, a)) => (v, a.trim()),
-        None => (rest, ""),
-    };
-    let verb = verb.to_lowercase();
+/// The chat commands, flat (`!task`, `!done` …), ASCII letters in any case. A reply's quoted
+/// fallback at the top makes a message no command. The help is written by hand
+/// ([`crate::render::help`]); the table only reads.
+pub const COMMANDS: Commands = Commands::flat(&[
+    Spec::new("task", "", "").aliases(&["t", "add", "new"]),
+    Spec::new("tasks", "", "").aliases(&["todo", "list"]),
+    Spec::new("mine", "", ""),
+    Spec::new("web", "", "").aliases(&["login"]),
+    Spec::new("help", "", "").aliases(&["house", "houseops"]),
+    Spec::new("show", "", "").aliases(&["info"]),
+    Spec::new("done", "", "").aliases(&["fixed", "finish"]),
+    Spec::new("claim", "", "").aliases(&["take"]),
+    Spec::new("unclaim", "", "").aliases(&["release"]),
+    Spec::new("drop", "", "").aliases(&["cancel", "wontfix"]),
+    Spec::new("reopen", "", "").aliases(&["open"]),
+    Spec::new("wait", "", "").aliases(&["waiting", "blocked"]),
+    Spec::new("prio", "", "").aliases(&["priority"]),
+    Spec::new("loc", "", "").aliases(&["location", "where"]),
+    Spec::new("cat", "", "").aliases(&["category"]),
+    Spec::new("due", "", ""),
+    Spec::new("assign", "", "").aliases(&["give"]),
+    Spec::new("desc", "", "").aliases(&["describe", "details", "note"]),
+    Spec::new("rename", "", "").aliases(&["title"]),
+])
+.raw_body();
 
+/// Parse a message starting with `!` (a photo's caption). `None` for anything that is not
+/// ours (other bots' commands pass through untouched).
+pub fn parse_command(body: &str) -> Option<Command> {
+    match COMMANDS.parse(body) {
+        Parsed::Run(invocation) => Some(command(invocation.spec.name, invocation.rest)),
+        _ => None,
+    }
+}
+
+/// The command the table found: its name in [`COMMANDS`] and the words after it (trimmed).
+pub fn command(name: &str, args: &str) -> Command {
     // Commands that don't take a task.
-    match verb.as_str() {
-        "task" | "t" | "add" | "new" => {
+    match name {
+        "task" => {
             if let Ok(id) = args.trim_start_matches('#').parse::<TaskId>() {
-                return Some(Command::Act {
+                return Command::Act {
                     id: Some(id),
                     action: Action::Show,
-                });
+                };
             }
-            return Some(if args.is_empty() {
+            return if args.is_empty() {
                 Command::Usage(
                     "!task <what needs doing>\n💡 e.g. !task Fix the kitchen tap #kitchen !high",
                 )
             } else {
                 Command::Create(args.to_owned())
-            });
+            };
         }
-        "tasks" | "todo" | "list" => {
+        "tasks" => {
             let filter = match args.to_lowercase().as_str() {
                 "" | "open" => ListFilter::Open,
                 "mine" | "me" => ListFilter::Mine,
                 "waiting" => ListFilter::Waiting,
                 "done" | "closed" => ListFilter::Done,
-                _ => return Some(Command::Usage("!tasks [mine|waiting|done]")),
+                _ => return Command::Usage("!tasks [mine|waiting|done]"),
             };
-            return Some(Command::List(filter));
+            return Command::List(filter);
         }
-        "mine" => return Some(Command::List(ListFilter::Mine)),
-        "web" | "login" => {
-            return Some(Command::Web {
+        "mine" => return Command::List(ListFilter::Mine),
+        "web" => {
+            return Command::Web {
                 logout: matches!(args.to_lowercase().as_str(), "logout" | "revoke" | "off"),
-            })
+            }
         }
-        "help" | "house" | "houseops" => return Some(Command::Help),
+        "help" => return Command::Help,
         _ => {}
     }
 
     // Task commands: `!verb [#]<id> args` or, inside a task thread, `!verb args`.
     let (id, args) = split_id(args);
-    let action = match verb.as_str() {
-        "show" | "info" => Action::Show,
-        "done" | "fixed" | "finish" => Action::Done,
-        "claim" | "take" => Action::Claim,
-        "unclaim" | "release" => Action::Unclaim,
-        "drop" | "cancel" | "wontfix" => Action::Drop,
-        "reopen" | "open" => Action::Reopen,
-        "wait" | "waiting" | "blocked" => Action::Wait((!args.is_empty()).then(|| args.to_owned())),
-        "prio" | "priority" => match Priority::parse(args) {
+    let action = match name {
+        "show" => Action::Show,
+        "done" => Action::Done,
+        "claim" => Action::Claim,
+        "unclaim" => Action::Unclaim,
+        "drop" => Action::Drop,
+        "reopen" => Action::Reopen,
+        "wait" => Action::Wait((!args.is_empty()).then(|| args.to_owned())),
+        "prio" => match Priority::parse(args) {
             Some(p) => Action::Priority(p),
-            None => return Some(Command::Usage("!prio low|normal|high|urgent")),
+            None => return Command::Usage("!prio low|normal|high|urgent"),
         },
-        "loc" | "location" | "where" => {
-            Action::Location((!clear_word(args)).then(|| args.to_owned()))
-        }
-        "cat" | "category" => Action::Category((!clear_word(args)).then(|| args.to_owned())),
+        "loc" => Action::Location((!clear_word(args)).then(|| args.to_owned())),
+        "cat" => Action::Category((!clear_word(args)).then(|| args.to_owned())),
         "due" => {
             if args.is_empty() {
-                return Some(Command::Usage(
-                    "!due fri | tomorrow | in 3 days | 2026-10-03 | none",
-                ));
+                return Command::Usage("!due fri | tomorrow | in 3 days | 2026-10-03 | none");
             }
             Action::Due(args.to_owned())
         }
-        "assign" | "give" => {
+        "assign" => {
             if args.is_empty() {
-                return Some(Command::Usage("!assign @someone (or: me, none)"));
+                return Command::Usage("!assign @someone (or: me, none)");
             }
             Action::Assign(args.to_owned())
         }
-        "desc" | "describe" | "details" | "note" => Action::Describe(args.to_owned()),
-        "rename" | "title" => {
+        "desc" => Action::Describe(args.to_owned()),
+        "rename" => {
             if args.is_empty() {
-                return Some(Command::Usage("!rename <new title>"));
+                return Command::Usage("!rename <new title>");
             }
             Action::Rename(args.to_owned())
         }
-        _ => return None,
+        other => unreachable!("{other} is in the table but not here"),
     };
-    Some(Command::Act { id, action })
+    Command::Act { id, action }
 }
 
 /// Leading `12` or `#12` → the task ID and the rest.
@@ -746,7 +769,7 @@ mod tests {
             "> <@a:x> hi\n\n!done 3",
             "!done 3 > quote",
             "!🏠",
-            "!TaKsk x",
+            "!tasK x",
         ];
         let got: Vec<String> = corpus
             .iter()
@@ -1030,7 +1053,7 @@ mod tests {
             r##""> <@a:x> hi\n\n!done 3" => None"##,
             r##""!done 3 > quote" => Some(Act { id: Some(3), action: Done })"##,
             r##""!🏠" => None"##,
-            r##""!TaKsk x" => None"##,
+            r##""!tasK x" => None"##,
         ];
         assert_eq!(got, want);
     }
