@@ -50,9 +50,7 @@ async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
 async fn houseops_bot_with(
     dir: tempfile::TempDir,
     public_url: Option<&str>,
-    start: impl FnOnce(
-        mxbot_common::dispatch::InboundBuilder,
-    ) -> mxbot_common::dispatch::InboundBuilder,
+    start: impl FnOnce(mxbot_common::dispatch::InboundBuilder) -> mxbot_common::dispatch::InboundBuilder,
 ) -> Bench {
     let server = Homeserver::new().await;
     let bot = server
@@ -632,7 +630,10 @@ async fn a_sign_in_link_goes_into_her_private_chat_and_opens_none() {
     bench
         .deliver(ALICE_DM, vec![web(ALICE_DM, event_id!("$web-dm"))])
         .await;
-    assert_eq!(bench.answers().await, [(ALICE_DM.to_owned(), LINK.to_owned())]);
+    assert_eq!(
+        bench.answers().await,
+        [(ALICE_DM.to_owned(), LINK.to_owned())]
+    );
     bench
         .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-house"))])
         .await;
@@ -652,9 +653,15 @@ async fn a_sign_in_link_goes_into_her_private_chat_and_opens_none() {
 async fn serves(bench: &Bench, room_id: &str, event: &Raw<AnySyncTimelineEvent>) {
     let mut body: Value = serde_json::from_str(event.json().get()).unwrap();
     body["room_id"] = json!(room_id);
-    let id = body["event_id"].as_str().unwrap().trim_start_matches('$').to_owned();
+    let id = body["event_id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches('$')
+        .to_owned();
     wiremock::Mock::given(wiremock::matchers::method("GET"))
-        .and(wiremock::matchers::path_regex(format!(r"/event/(%24|\$){id}$")))
+        .and(wiremock::matchers::path_regex(format!(
+            r"/event/(%24|\$){id}$"
+        )))
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
         .mount(bench.server.server().server())
         .await;
@@ -697,7 +704,11 @@ async fn a_sign_in_link_while_the_server_cannot_say_whether_her_chat_is_private_
     serves(&bench, HOUSE, &asked_web).await;
     bench.deliver(HOUSE, vec![asked_web]).await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0, "no chat opened");
+    assert_eq!(
+        asked(&bench, "POST", "/createRoom").await,
+        0,
+        "no chat opened"
+    );
     assert_eq!(bench.answers().await, [], "the link sent nowhere");
 
     down.set(false);

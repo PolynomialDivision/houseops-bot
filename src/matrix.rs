@@ -10,8 +10,8 @@
 use chrono::Utc;
 use mxbot_common::{
     dispatch::{
-        Call, Command as Called, Event, InboundBuilder, Kind, Member, Outcome, Reaction,
-        Redaction, Rooms, Said,
+        Call, Command as Called, Event, InboundBuilder, Kind, Member, Outcome, Reaction, Redaction,
+        Rooms, Said,
     },
     format,
     matrix_sdk::{
