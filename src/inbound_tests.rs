@@ -647,3 +647,104 @@ async fn a_sign_in_link_goes_into_her_private_chat_and_opens_none() {
     assert_eq!(asked(&bench, "POST", "/invite").await, 0);
     assert_eq!(asked(&bench, "POST", "/leave").await, 0);
 }
+
+/// The server gives `event` (in `room_id`) out again when asked (a retry fetches it).
+async fn serves(bench: &Bench, room_id: &str, event: &Raw<AnySyncTimelineEvent>) {
+    let mut body: Value = serde_json::from_str(event.json().get()).unwrap();
+    body["room_id"] = json!(room_id);
+    let id = body["event_id"].as_str().unwrap().trim_start_matches('$').to_owned();
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path_regex(format!(r"/event/(%24|\$){id}$")))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(body))
+        .mount(bench.server.server().server())
+        .await;
+}
+
+/// Let `secs` seconds pass on tokio's clock at once, and the tasks they wake run.
+async fn pass(secs: u64) {
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(secs)).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+}
+
+/// The bot's answers within a few seconds, until there are `n` new ones.
+async fn answers_until(bench: &Bench, n: usize) -> Vec<(String, String)> {
+    for _ in 0..100 {
+        let answers = bench.answers().await;
+        if answers.len() >= n {
+            return answers;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    bench.answers().await
+}
+
+/// `!web` while the server cannot say whether her direct chat is private: no chat opened and
+/// the link sent nowhere (before: a new chat, the link there); once the server can say, the link
+/// goes into her chat.
+#[tokio::test]
+async fn a_sign_in_link_while_the_server_cannot_say_whether_her_chat_is_private_waits() {
+    let bench = with_web().await;
+    let down = bench
+        .server
+        .private_state(room(ALICE_DM), &UserId::parse(ALICE).unwrap())
+        .await;
+    down.set(true);
+    let asked_web = web(HOUSE, event_id!("$web-unsure"));
+    serves(&bench, HOUSE, &asked_web).await;
+    bench.deliver(HOUSE, vec![asked_web]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0, "no chat opened");
+    assert_eq!(bench.answers().await, [], "the link sent nowhere");
+
+    down.set(false);
+    pass(31).await;
+    assert_eq!(
+        answers_until(&bench, 2).await,
+        [
+            (ALICE_DM.to_owned(), LINK.to_owned()),
+            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned())
+        ]
+    );
+    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0);
+}
+
+/// A command in a direct chat while the server cannot say whether its sender is in the house
+/// room: answered once it can (before: dropped).
+#[tokio::test]
+async fn a_command_while_the_server_cannot_say_whether_she_is_in_the_house_is_answered_later() {
+    let bench = with_web().await;
+    let away = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let switch = away.clone();
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path_regex(
+            r"/rooms/!house:example.org/state/m\.room\.member/@alice:example\.org$",
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            if switch.load(std::sync::atomic::Ordering::SeqCst) {
+                wiremock::ResponseTemplate::new(503)
+            } else {
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({"membership": "join"}))
+            }
+        })
+        .with_priority(1)
+        .mount(bench.server.server().server())
+        .await;
+    let help = from(ELSEWHERE, ALICE)
+        .text_msg("!help")
+        .event_id(event_id!("$help-unsure"))
+        .into_raw_sync();
+    serves(&bench, ELSEWHERE, &help).await;
+    bench.deliver(ELSEWHERE, vec![help]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(bench.answers().await, [], "not yet");
+
+    away.store(false, std::sync::atomic::Ordering::SeqCst);
+    pass(31).await;
+    let answers = answers_until(&bench, 1).await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0].0, ELSEWHERE);
+}

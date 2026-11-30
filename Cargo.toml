@@ -28,3 +28,5 @@ http-body-util = "0.1"
 tempfile       = "3"
 toml           = "0.8"
 tower          = { version = "0.5", features = ["util"] }
+# The test clock, for the tests that wait for an event to come again (`Outcome::RetryIn`).
+tokio          = { version = "1", features = ["test-util"] }

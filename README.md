@@ -61,7 +61,9 @@ in place, never reposted, and only when what it shows changed:
 A command that worked gets a 👍 reaction instead of a reply, to keep the room
 readable.
 
-**Web app**: send `!web` to the bot; it messages you a personal link. Open
+**Web app**: send `!web` to the bot; it messages you a personal link (only in
+your private chat with it: just the two of you, encrypted; it opens one when
+you have none). Open
 it on your phone (and "Add to Home Screen" for an app icon). Type a task in
 the bar at the bottom and press enter. That's it! Tap the task later to add
 details, photos (camera or gallery), comments, a due date. The round button
