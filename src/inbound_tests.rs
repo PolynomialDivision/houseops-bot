@@ -115,21 +115,6 @@ fn fast_outbox(dir: &std::path::Path) -> crate::house::CardsOutbox {
         })
 }
 
-/// Message sends answered 503 while it is set (a homeserver restarting), else taken.
-#[derive(Clone, Default)]
-struct Away(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl wiremock::Respond for Away {
-    fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
-        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
-            return mxbot_common::testing::matrix_error(503, "M_UNKNOWN");
-        }
-        let txn = request.url.path().rsplit('/').next().unwrap_or_default();
-        wiremock::ResponseTemplate::new(200)
-            .set_body_json(json!({ "event_id": format!("$ev-{txn}") }))
-    }
-}
-
 impl Bench {
     /// `events` in `room`, one sync, handled.
     async fn deliver(&self, room_id: &str, events: Vec<Raw<AnySyncTimelineEvent>>) {
@@ -320,8 +305,8 @@ async fn a_card_from_before_an_update_is_edited_in_place() {
 #[tokio::test]
 async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
     let bench = houseops_bot().await;
-    let away = Away::default();
-    away.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    let away = mxbot_common::testing::Away::default();
+    away.set(true);
     wiremock::Mock::given(wiremock::matchers::path_regex(r"/send/m\.room\.message/"))
         .respond_with(away.clone())
         .with_priority(1)
@@ -338,7 +323,7 @@ async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
         .await;
     assert!(bench.house.store().read().await.tasks[&1].card.is_none());
     let tried = bench.server.sent().await.len();
-    away.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    away.set(false);
 
     // the bot restarts on the same store; the server is back
     let dir = bench._dir.path();
