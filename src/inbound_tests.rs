@@ -11,7 +11,7 @@ use mxbot_common::{
     testing::{deliver, events, security, wiremock, Homeserver},
     Bot,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::{house::House, matrix, model::Status, store::Store};
 
@@ -37,8 +37,12 @@ fn room(id: &str) -> &RoomId {
 /// The bot in the house room, another room and an admin's direct chat, receiving as `main`
 /// does. Alice is in the house room (the server says so), Carol is not.
 async fn houseops_bot() -> Bench {
+    houseops_bot_in(tempfile::tempdir().unwrap()).await
+}
+
+/// [`houseops_bot`] on the store in `dir` (a state file an earlier image left there).
+async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
     let server = Homeserver::new().await;
-    let dir = tempfile::tempdir().unwrap();
     let bot = server
         .start_bot(
             dir.path(),
@@ -149,6 +153,131 @@ fn from(
 
 fn id(text: &str) -> &EventId {
     <&EventId>::try_from(text).unwrap()
+}
+
+/// The edits of the card `card`, as (first line of the new text, its `m.mentions`, the edit's
+/// own `m.mentions`), in order.
+async fn card_edits(bench: &Bench, card: &str) -> Vec<(String, Value, Value)> {
+    bench
+        .server
+        .sent()
+        .await
+        .into_iter()
+        .filter(|s| s.rel_type() == Some("m.replace") && s.relates_to() == Some(card))
+        .map(|s| {
+            let new = &s.content["m.new_content"];
+            (
+                new["body"]
+                    .as_str()
+                    .unwrap()
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+                new["m.mentions"].clone(),
+                s.content["m.mentions"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// A new task's card: posted once with ✋ and ✅ under it, then edited in place, quietly, on a
+/// tap; a comment in its thread edits it too.
+#[tokio::test]
+async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
+    let bench = houseops_bot().await;
+    let alice = from(HOUSE, ALICE);
+    bench
+        .deliver(
+            HOUSE,
+            vec![alice
+                .text_msg("!task Fix the tap")
+                .event_id(event_id!("$create"))
+                .into_raw_sync()],
+        )
+        .await;
+    let card = bench.card().await;
+    let sent = bench.server.sent().await;
+    let posts: Vec<&str> = sent
+        .iter()
+        .filter(|s| s.event_type == "m.room.message" && s.rel_type().is_none())
+        .map(|s| s.first_line())
+        .collect();
+    assert_eq!(posts, ["🟠 #1 Fix the tap"]);
+    let buttons: Vec<(&str, &str)> = sent
+        .iter()
+        .filter(|s| s.event_type == "m.reaction")
+        .map(|s| (s.relates_to().unwrap(), s.key().unwrap()))
+        .collect();
+    assert_eq!(buttons, [(card.as_str(), "✋"), (card.as_str(), "✅")]);
+
+    // ✋: the card says who has it, notifying nobody
+    bench
+        .deliver(
+            HOUSE,
+            vec![alice
+                .reaction(id(&card), "✋")
+                .event_id(event_id!("$claim"))
+                .into_raw_sync()],
+        )
+        .await;
+    let quiet = (json!({}), json!({}));
+    let edits = card_edits(&bench, &card).await;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, "🔵 #1 Fix the tap");
+    assert_eq!((edits[0].1.clone(), edits[0].2.clone()), quiet);
+
+    // a comment in its thread: the card is edited (to the same text)
+    bench
+        .deliver(
+            HOUSE,
+            vec![alice
+                .text_msg("on my way")
+                .in_thread(id(&card), id(&card))
+                .event_id(event_id!("$comment"))
+                .into_raw_sync()],
+        )
+        .await;
+    let edits = card_edits(&bench, &card).await;
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits[1].0, edits[0].0);
+    assert_eq!(bench.house.store().read().await.tasks[&1].history.len(), 3);
+}
+
+/// A card the image before the update posted, as its state file has it: a tap edits that card,
+/// nothing is posted again, no button added. The file keeps its format.
+#[tokio::test]
+async fn a_card_from_before_an_update_is_edited_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = format!(
+        r#"{{"next_id":1,"tasks":{{"1":{{"id":1,"title":"Fix the tap","description":"","status":"open","priority":"normal","location":null,"category":null,"assignee":null,"waiting_on":null,"due":null,"created_by":"{ALICE}","created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:00:00Z","closed_at":null,"closed_by":null,"attachments":[],"history":[],"card":{{"room_id":"{HOUSE}","event_id":"$card-before"}},"last_reminded":null}}}},"sessions":[],"claim_reactions":{{}},"members":{{}},"version":3,"last_digest":null,"last_weekly":null}}"#
+    );
+    std::fs::write(dir.path().join("state.json"), old).unwrap();
+    let path = dir.path().join("state.json");
+    let bench = houseops_bot_in(dir).await;
+    bench
+        .deliver(
+            HOUSE,
+            vec![from(HOUSE, ALICE)
+                .reaction(id("$card-before"), "✅")
+                .event_id(event_id!("$done"))
+                .into_raw_sync()],
+        )
+        .await;
+    assert_eq!(bench.task().await.0, Status::Done);
+    let edits = card_edits(&bench, "$card-before").await;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, "✅ #1 Fix the tap");
+    let sent = bench.server.sent().await;
+    assert!(
+        sent.iter().all(|s| s.rel_type() == Some("m.replace")),
+        "no new card, no new button"
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        file["tasks"]["1"]["card"],
+        json!({"room_id": HOUSE, "event_id": "$card-before"})
+    );
 }
 
 #[tokio::test]
