@@ -42,6 +42,18 @@ async fn houseops_bot() -> Bench {
 
 /// [`houseops_bot`] on the store in `dir` (a state file an earlier image left there).
 async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
+    houseops_bot_with(dir, None, |inbound| inbound).await
+}
+
+/// [`houseops_bot_in`] with the web app at `public_url`, its pipeline started through `start`
+/// (a clock, say).
+async fn houseops_bot_with(
+    dir: tempfile::TempDir,
+    public_url: Option<&str>,
+    start: impl FnOnce(
+        mxbot_common::dispatch::InboundBuilder,
+    ) -> mxbot_common::dispatch::InboundBuilder,
+) -> Bench {
     let server = Homeserver::new().await;
     let bot = server
         .start_bot(
@@ -88,13 +100,13 @@ async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
         bot.clone(),
         store,
         config,
-        None,
+        public_url.map(str::to_owned),
         settings,
         fast_outbox(dir.path()),
     )
     .await
     .unwrap();
-    let inbound = matrix::inbound(&house).start().await.unwrap();
+    let inbound = start(matrix::inbound(&house)).start().await.unwrap();
     Bench {
         server,
         bot,
@@ -555,4 +567,83 @@ async fn a_task_the_server_sends_twice_is_created_once() {
     bench.deliver(HOUSE, vec![asked()]).await;
     bench.deliver(HOUSE, vec![asked()]).await;
     assert_eq!(bench.house.store().read().await.tasks.len(), 1);
+}
+
+// ── The sign-in link (`!web`) ─────────────────────────────────────────────────
+
+/// Alice's direct chat with the bot: in the bot's `m.direct`, the two of them joined.
+const ALICE_DM: &str = "!alice-dm:example.org";
+/// The chat a `createRoom` makes.
+const SECOND: &str = "!second:example.org";
+const LINK: &str = "🔑 Your personal link to the house tasks:";
+const SENT_DIRECTLY: &str = "📬 Sent you a direct message with your link.";
+
+/// [`houseops_bot`] with the web app, Alice's direct chat (what the server says of it is the
+/// test's) and a server that makes `SECOND` when the bot creates a room; the pipeline's clock
+/// goes with tokio's (for a test that waits for a retry).
+async fn with_web() -> Bench {
+    let (base, start) = (std::time::SystemTime::now(), tokio::time::Instant::now());
+    let bench = houseops_bot_with(
+        tempfile::tempdir().unwrap(),
+        Some("https://tasks.example.org"),
+        move |inbound| inbound.clock(move || base + start.elapsed()),
+    )
+    .await;
+    bench
+        .server
+        .admin_dm(&bench.bot, room(ALICE_DM), &UserId::parse(ALICE).unwrap())
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path_regex(r"/createRoom$"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(json!({"room_id": SECOND})),
+        )
+        .mount(bench.server.server().server())
+        .await;
+    bench
+}
+
+async fn asked(bench: &Bench, verb: &str, part: &str) -> usize {
+    bench
+        .server
+        .requests_to(part)
+        .await
+        .iter()
+        .filter(|r| r.method.as_str() == verb)
+        .count()
+}
+
+fn web(room_id: &str, event: &EventId) -> Raw<AnySyncTimelineEvent> {
+    from(room_id, ALICE)
+        .text_msg("!web")
+        .event_id(event)
+        .into_raw_sync()
+}
+
+/// `!web` where her direct chat from before the update is private: the link goes there (from
+/// the house room with a note there); no chat is opened, nobody invited, nothing left.
+#[tokio::test]
+async fn a_sign_in_link_goes_into_her_private_chat_and_opens_none() {
+    let bench = with_web().await;
+    let _state = bench
+        .server
+        .private_state(room(ALICE_DM), &UserId::parse(ALICE).unwrap())
+        .await;
+    bench
+        .deliver(ALICE_DM, vec![web(ALICE_DM, event_id!("$web-dm"))])
+        .await;
+    assert_eq!(bench.answers().await, [(ALICE_DM.to_owned(), LINK.to_owned())]);
+    bench
+        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-house"))])
+        .await;
+    assert_eq!(
+        bench.answers().await[1..],
+        [
+            (ALICE_DM.to_owned(), LINK.to_owned()),
+            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned())
+        ]
+    );
+    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0);
+    assert_eq!(asked(&bench, "POST", "/invite").await, 0);
+    assert_eq!(asked(&bench, "POST", "/leave").await, 0);
 }
