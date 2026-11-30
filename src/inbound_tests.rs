@@ -84,7 +84,16 @@ async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
     .await
     .unwrap();
     let config = toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap();
-    let house = House::new(bot.clone(), store, config, None, settings).unwrap();
+    let house = House::new(
+        bot.clone(),
+        store,
+        config,
+        None,
+        settings,
+        fast_outbox(dir.path()),
+    )
+    .await
+    .unwrap();
     let inbound = matrix::inbound(&house).start().await.unwrap();
     Bench {
         server,
@@ -92,6 +101,32 @@ async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
         house,
         inbound,
         _dir: dir,
+    }
+}
+
+/// The cards' outbox in `dir`, one try per round.
+fn fast_outbox(dir: &std::path::Path) -> crate::house::CardsOutbox {
+    crate::house::cards_outbox(&dir.join("live-outbox.json"))
+        .unwrap()
+        .with_policy(mxbot_common::outbox::Policy {
+            retry: mxbot_common::send::Retry::default().attempts(1),
+            backoff: std::time::Duration::ZERO,
+            ..Default::default()
+        })
+}
+
+/// Message sends answered 503 while it is set (a homeserver restarting), else taken.
+#[derive(Clone, Default)]
+struct Away(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl wiremock::Respond for Away {
+    fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+            return mxbot_common::testing::matrix_error(503, "M_UNKNOWN");
+        }
+        let txn = request.url.path().rsplit('/').next().unwrap_or_default();
+        wiremock::ResponseTemplate::new(200)
+            .set_body_json(json!({ "event_id": format!("$ev-{txn}") }))
     }
 }
 
@@ -182,7 +217,8 @@ async fn card_edits(bench: &Bench, card: &str) -> Vec<(String, Value, Value)> {
 }
 
 /// A new task's card: posted once with ✋ and ✅ under it, then edited in place, quietly, on a
-/// tap; a comment in its thread edits it too.
+/// tap; a comment in its thread changes nothing the card shows: no edit (before: an edit to the
+/// same text).
 #[tokio::test]
 async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
     let bench = houseops_bot().await;
@@ -227,7 +263,7 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
     assert_eq!(edits[0].0, "🔵 #1 Fix the tap");
     assert_eq!((edits[0].1.clone(), edits[0].2.clone()), quiet);
 
-    // a comment in its thread: the card is edited (to the same text)
+    // a comment in its thread: the card shows the same, it is not edited
     bench
         .deliver(
             HOUSE,
@@ -238,9 +274,7 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
                 .into_raw_sync()],
         )
         .await;
-    let edits = card_edits(&bench, &card).await;
-    assert_eq!(edits.len(), 2);
-    assert_eq!(edits[1].0, edits[0].0);
+    assert_eq!(card_edits(&bench, &card).await.len(), 1);
     assert_eq!(bench.house.store().read().await.tasks[&1].history.len(), 3);
 }
 
@@ -277,6 +311,76 @@ async fn a_card_from_before_an_update_is_edited_in_place() {
     assert_eq!(
         file["tasks"]["1"]["card"],
         json!({"room_id": HOUSE, "event_id": "$card-before"})
+    );
+}
+
+/// A task created while the homeserver restarts: its card is posted once the server is back,
+/// once, with its buttons, also when the bot restarted meanwhile (before: no card until the
+/// task changed again).
+#[tokio::test]
+async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
+    let bench = houseops_bot().await;
+    let away = Away::default();
+    away.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    wiremock::Mock::given(wiremock::matchers::path_regex(r"/send/m\.room\.message/"))
+        .respond_with(away.clone())
+        .with_priority(1)
+        .mount(bench.server.server().server())
+        .await;
+    bench
+        .deliver(
+            HOUSE,
+            vec![from(HOUSE, ALICE)
+                .text_msg("!task Fix the tap")
+                .event_id(event_id!("$create"))
+                .into_raw_sync()],
+        )
+        .await;
+    assert!(bench.house.store().read().await.tasks[&1].card.is_none());
+    let tried = bench.server.sent().await.len();
+    away.0.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // the bot restarts on the same store; the server is back
+    let dir = bench._dir.path();
+    let store = Store::open(dir).await.unwrap();
+    let settings = mxbot_common::settings::Settings::load(
+        dir.join("settings.json"),
+        crate::config::Settings::from_config(&Default::default()),
+    )
+    .await
+    .unwrap();
+    let config = toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap();
+    let house = House::new(
+        bench.bot.clone(),
+        store,
+        config,
+        None,
+        settings,
+        fast_outbox(dir),
+    )
+    .await
+    .unwrap();
+    house.cards().deliver().await.unwrap();
+    house.cards().deliver().await.unwrap();
+    let after = bench.server.sent().await[tried..].to_vec();
+    let posts: Vec<&str> = after
+        .iter()
+        .filter(|s| s.event_type == "m.room.message")
+        .map(|s| s.first_line())
+        .collect();
+    assert_eq!(posts, ["🟠 #1 Fix the tap"]);
+    let card = house.store().read().await.tasks[&1].card.clone().unwrap();
+    let buttons: Vec<(&str, &str)> = after
+        .iter()
+        .filter(|s| s.event_type == "m.reaction")
+        .map(|s| (s.relates_to().unwrap(), s.key().unwrap()))
+        .collect();
+    assert_eq!(
+        buttons,
+        [
+            (card.event_id.as_str(), "✋"),
+            (card.event_id.as_str(), "✅")
+        ]
     );
 }
 

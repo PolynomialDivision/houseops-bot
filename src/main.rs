@@ -44,7 +44,15 @@ async fn main() -> Result<()> {
         .web
         .as_ref()
         .map(|w| w.public_url.trim_end_matches('/').to_owned());
-    let house = House::new(bot.clone(), store, config.house, public_url, settings)?;
+    let house = House::new(
+        bot.clone(),
+        store,
+        config.house,
+        public_url,
+        settings,
+        house::cards_outbox(&store_path.join("live-outbox.json"))?,
+    )
+    .await?;
 
     matrix::inbound(&house).start().await?;
 
@@ -71,6 +79,10 @@ fn spawn_background(house: &House, web: Option<config::WebConfig>) {
         info!("No [web] section, web interface disabled");
     }
     supervise("reminders", reminders::run(house.clone()));
+    if let Some(cards) = house.live_cards() {
+        // card posts and edits that had to wait (the homeserver away): when it is back
+        supervise("card updates", cards.clone().run());
+    }
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use mxbot_common::{
-    format::{Message, Notify, Text},
+    format::{Message, Text},
     matrix_sdk::ruma::{
         events::room::message::{OriginalSyncRoomMessageEvent, Relation},
         EventId, OwnedUserId,
@@ -20,14 +20,9 @@ pub fn card(plain: String, html: String, ping_room: bool) -> Message {
     }
 }
 
-/// The card `event_id` re-rendered. An urgent card mentioned @room when posted; saying so
-/// keeps the edit from notifying anyone again.
-pub fn card_edit(plain: String, html: String, event_id: &EventId) -> Message {
-    let notify = Notify::OnlyNew {
-        before: Default::default(),
-        room: true,
-    };
-    Message::html(plain, html).edit(event_id, notify)
+/// What an edit of a card shows (without the `@room` an urgent one was posted with).
+pub fn card_content(plain: String, html: String) -> Message {
+    Message::html(plain, html)
 }
 
 /// A photo from the web in the thread of the card `card`, as `Room::send_attachment` with a
@@ -81,7 +76,20 @@ pub fn reply(ev: &OriginalSyncRoomMessageEvent, plain: String, html: String) -> 
 mod tests {
     use serde_json::{json, Value};
 
+    use mxbot_common::format::Notify;
+
     use super::*;
+
+    /// The card `event_id` re-rendered, as the live cards send it ([`crate::house::Cards`]).
+    /// An urgent card mentioned @room when posted; saying so keeps the edit from notifying
+    /// anyone again.
+    fn card_edit(plain: String, html: String, event_id: &EventId) -> Message {
+        let notify = Notify::OnlyNew {
+            before: Default::default(),
+            room: true,
+        };
+        card_content(plain, html).edit(event_id, notify)
+    }
 
     fn sent(message: Message) -> Value {
         message.to_json(None)

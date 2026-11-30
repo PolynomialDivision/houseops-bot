@@ -1,22 +1,28 @@
 //! The house: the task store plus its Matrix presence. Both interfaces go
 //! through [`House::create`] and [`House::change`], which update the store,
 //! then bring the task's card in the house room up to date, so Matrix and
-//! the web always show the same thing.
+//! the web always show the same thing. The cards are live messages
+//! (`mxbot_common::live`): posted and edited through an outbox, rendered from
+//! the store when they go out.
 
-use std::sync::Arc;
+use std::{
+    path::Path,
+    sync::{Arc, Weak},
+};
 
 use anyhow::{Context, Result};
 use chrono::{Local, NaiveDate, Utc};
 use mxbot_common::{
+    format::Notify,
+    live::{self, Live},
     matrix_sdk::{
-        ruma::{OwnedEventId, OwnedRoomId},
+        ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
         Room,
     },
-    reaction,
+    outbox::{json::JsonStore, Outbox},
     send::{self, SendKey},
     Bot,
 };
-use tokio::sync::Mutex;
 use tracing::{error, info, warn};
 
 use crate::{
@@ -47,8 +53,8 @@ struct Inner {
     room_id: OwnedRoomId,
     public_url: Option<String>,
     settings: mxbot_common::settings::Settings<Settings>,
-    /// Serialises card edits, so an older rendering never lands last.
-    card_lock: Mutex<()>,
+    /// The cards in the house room; `None` without Matrix (tests).
+    cards: Option<Live<Cards>>,
 }
 
 /// The local calendar date (the container's `TZ`).
@@ -56,27 +62,43 @@ pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
+/// The outbox the cards go out through.
+pub type CardsOutbox = Outbox<JsonStore>;
+
+/// The cards' outbox in the file `path`, as `main` opens it.
+pub fn cards_outbox(path: &Path) -> Result<CardsOutbox> {
+    Ok(Outbox::new(
+        "card updates",
+        JsonStore::open(path).context("Opening the cards' outbox")?,
+    ))
+}
+
 impl House {
-    pub fn new(
+    /// The house on `store`, its cards going out through `cards_outbox` ([`cards_outbox`]).
+    pub async fn new(
         bot: Bot,
         store: Store,
         config: HouseConfig,
         public_url: Option<String>,
         settings: mxbot_common::settings::Settings<Settings>,
+        cards_outbox: CardsOutbox,
     ) -> Result<House> {
         let room_id = OwnedRoomId::try_from(config.room_id.as_str())
             .with_context(|| format!("[house] room_id {:?} is not a room ID", config.room_id))?;
-        Ok(House {
-            inner: Arc::new(Inner {
-                bot: Some(bot),
-                store,
-                config,
-                room_id,
-                public_url,
-                settings,
-                card_lock: Mutex::new(()),
-            }),
-        })
+        let client = bot.client.clone();
+        let outbox = cards_outbox;
+        let inner = Arc::new_cyclic(|weak: &Weak<Inner>| Inner {
+            bot: Some(bot),
+            store,
+            config,
+            room_id,
+            public_url,
+            settings,
+            cards: Some(Live::new(client, Cards(weak.clone()), outbox)),
+        });
+        let house = House { inner };
+        house.cards().outbox().reconcile().await?;
+        Ok(house)
     }
 
     /// Without Matrix (tests): the web interface works, cards are skipped.
@@ -97,7 +119,7 @@ impl House {
                 config,
                 public_url,
                 settings,
-                card_lock: Mutex::new(()),
+                cards: None,
             }),
         }
     }
@@ -106,6 +128,16 @@ impl House {
     /// with one.
     pub fn bot(&self) -> &Bot {
         self.inner.bot.as_ref().expect("House without Matrix")
+    }
+
+    /// The cards as live messages. With Matrix only.
+    pub fn cards(&self) -> &Live<Cards> {
+        self.inner.cards.as_ref().expect("House without Matrix")
+    }
+
+    /// The cards, if the house has Matrix.
+    pub fn live_cards(&self) -> Option<&Live<Cards>> {
+        self.inner.cards.as_ref()
     }
     pub fn store(&self) -> &Store {
         &self.inner.store
@@ -230,71 +262,31 @@ impl House {
         render::card(task, state, &self.inner.config, self.public_url(), today())
     }
 
-    /// Post a new task's card, offer ✋/✅ as one-tap reactions, and remember
-    /// where the card lives.
+    /// Post a new task's card, with ✋/✅ as one-tap reactions; where it lives is kept
+    /// ([`Cards`]).
     async fn publish_card(&self, task: &Task) {
-        let Some(room) = self.room() else {
+        if self.room().is_none() {
             warn!(
                 "Not in the house room {}: card for #{} not posted",
                 self.inner.room_id, task.id
             );
             return;
-        };
-        let (plain, html) = {
-            let state = self.inner.store.read().await;
-            self.render_card(task, &state)
-        };
-        let ping_room = task.priority == Priority::Urgent && self.settings().urgent_pings_room;
-        let message = crate::outgoing::card(plain, html, ping_room);
-        let key = SendKey::fresh();
-        match send::post(&room, &message, &key).await {
-            Ok(event_id) => {
-                self.inner
-                    .store
-                    .set_card(
-                        task.id,
-                        CardRef {
-                            room_id: room.room_id().to_string(),
-                            event_id: event_id.to_string(),
-                        },
-                    )
-                    .await;
-                let keys = ["✋", "✅"];
-                let sent = reaction::buttons(&room, &event_id, &keys, &key.part("buttons")).await;
-                for (key, sent) in keys.iter().zip(sent) {
-                    if let Err(e) = sent {
-                        warn!("Could not add {key} to card #{}: {e}", task.id);
-                    }
-                }
-            }
-            Err(e) => error!("Could not post card for #{}: {e}", task.id),
         }
+        self.show_card(task.id).await;
     }
 
-    /// Re-render task `id`'s card in place.
+    /// Re-render task `id`'s card in place; post it if it has none yet (created while the
+    /// house room was unreachable).
     pub async fn refresh_card(&self, id: TaskId) {
-        let _serialised = self.inner.card_lock.lock().await;
-        let (task, rendered) = {
-            let state = self.inner.store.read().await;
-            let Some(task) = state.tasks.get(&id).cloned() else {
-                return;
-            };
-            let rendered = self.render_card(&task, &state);
-            (task, rendered)
-        };
-        let Some(card) = task.card.as_ref() else {
-            // Created while the house room was unreachable: post it now.
-            drop(_serialised);
-            self.publish_card(&task).await;
+        self.show_card(id).await;
+    }
+
+    async fn show_card(&self, id: TaskId) {
+        let Some(cards) = self.live_cards() else {
             return;
         };
-        let (Some(room), Ok(event_id)) = (self.room(), card.event_id.parse::<OwnedEventId>())
-        else {
-            return;
-        };
-        let edit = crate::outgoing::card_edit(rendered.0, rendered.1, &event_id);
-        if let Err(e) = send::post(&room, &edit, &SendKey::fresh()).await {
-            warn!("Could not update card #{id}: {e}");
+        if let Err(e) = cards.show(&card_id(id), &self.inner.room_id).await {
+            error!("Could not bring the card of #{id} up to date: {e:#}");
         }
     }
 
@@ -320,6 +312,90 @@ impl House {
         if let Err(e) = send::post(&room, &note, &SendKey::fresh()).await {
             warn!("Could not post a note on #{}: {e}", task.id);
         }
+    }
+}
+
+/// The live message name of task `id`'s card.
+fn card_id(id: TaskId) -> String {
+    format!("card:{id}")
+}
+
+/// The tasks' cards as live messages, from the store (where each one is: `Task::card`).
+pub struct Cards(Weak<Inner>);
+
+impl Cards {
+    fn house(&self) -> Option<House> {
+        self.0.upgrade().map(|inner| House { inner })
+    }
+}
+
+impl live::Source for Cards {
+    async fn shown(&self) -> Vec<live::Shown> {
+        let Some(house) = self.house() else {
+            return Vec::new();
+        };
+        let state = house.store().read().await;
+        state
+            .tasks
+            .values()
+            .filter_map(|task| {
+                let card = task.card.as_ref()?;
+                let room = OwnedRoomId::try_from(card.room_id.as_str()).ok()?;
+                let event = OwnedEventId::try_from(card.event_id.as_str()).ok()?;
+                Some(live::Shown::new(card_id(task.id), &room, &event).taps())
+            })
+            .collect()
+    }
+
+    async fn render(&self, id: &str, room: &RoomId, purpose: live::Purpose) -> Option<live::View> {
+        let house = self.house()?;
+        let id: TaskId = id.strip_prefix("card:")?.parse().ok()?;
+        if room != house.room_id() {
+            return None;
+        }
+        let (plain, html, priority) = {
+            let state = house.store().read().await;
+            let task = state.tasks.get(&id)?;
+            let (plain, html) = house.render_card(task, &state);
+            (plain, html, task.priority)
+        };
+        let message = match purpose {
+            live::Purpose::Post => {
+                let ping_room = priority == Priority::Urgent && house.settings().urgent_pings_room;
+                crate::outgoing::card(plain, html, ping_room)
+            }
+            live::Purpose::Edit => crate::outgoing::card_content(plain, html),
+        };
+        // an urgent card mentioned @room when posted: an edit does not notify anyone again
+        let quiet = Notify::OnlyNew {
+            before: Default::default(),
+            room: true,
+        };
+        Some(
+            live::View::new(message)
+                .buttons(&["✋", "✅"])
+                .notify(quiet),
+        )
+    }
+
+    async fn posted(&self, id: &str, room: &RoomId, event: &EventId) {
+        let (Some(house), Some(id)) = (
+            self.house(),
+            id.strip_prefix("card:")
+                .and_then(|id| id.parse::<TaskId>().ok()),
+        ) else {
+            return;
+        };
+        house
+            .store()
+            .set_card(
+                id,
+                CardRef {
+                    room_id: room.to_string(),
+                    event_id: event.to_string(),
+                },
+            )
+            .await;
     }
 }
 

@@ -27,7 +27,7 @@ Deliberately simple: a task is a sentence, everything else is optional.
 `!task …` creates a task with that photo.
 
 The bot answers with a **task card** and keeps it up to date. It is edited
-in place, never reposted:
+in place, never reposted, and only when what it shows changed:
 
 ```
 🟠 #12 Kitchen tap is dripping
@@ -103,7 +103,9 @@ person who asked, so history says the same names in both places.
 5. Send `!help` in the room.
 
 State lives in `store/state.json` (tasks, history, and web sessions as
-hashes of sign-in tokens) and `store/attachments/`. Back up `store/`.
+hashes of sign-in tokens) and `store/attachments/`. Card posts and edits that
+wait for the homeserver are queued in `store/live-outbox.json` (which card, not
+its text; rendered when they go out). Back up `store/`.
 
 Admins can tune reminders at runtime in a direct chat with the bot:
 `!admin settings`, `!admin set digest_time 08:30`, `!admin set stale_days 10`.
