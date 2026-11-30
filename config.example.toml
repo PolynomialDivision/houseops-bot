@@ -10,6 +10,9 @@ name = "Our House"
 # Suggested places (#kitchen in quick-add, chips in the web app). Anything
 # else typed as #roof_terrace becomes a new place ("Roof terrace").
 locations = ["Kitchen", "Bathroom", "Living room", "Hallway", "Garden", "Basement"]
+# The house's time zone: when the check-in and the summary go out, what "today" is.
+# Without it: the TZ variable, else Europe/Berlin.
+# timezone = "Europe/Berlin"
 
 # Kinds of tasks. `key` is what #tags match (the label works too).
 # Omit the whole list to get these defaults.

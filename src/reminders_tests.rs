@@ -169,3 +169,50 @@ async fn the_summary_goes_out_on_sunday_evening_once_and_is_made_up_that_evening
     assert!(missed.sent().await.is_empty());
     assert_eq!(missed.saved()["last_weekly"], "2026-11-29");
 }
+
+/// The house's zone is the configured one (else TZ, else Berlin), not the container's: a house
+/// far east gets its check-in at its own 09:00, once that day.
+#[tokio::test]
+async fn the_check_in_follows_the_houses_zone_not_the_containers() {
+    // Pacific/Kiritimati is UTC+14: 09:00 on 1 December there is 19:00 UTC on 30 November.
+    let state = state_file(&day(Some("2026-11-30")), &day(None));
+    let bench = Bench::new(&state, "Pacific/Kiritimati").await;
+    let mut reminders = bench.start().await;
+    round(&mut reminders, "2026-11-30T18:59:00Z").await;
+    assert!(bench.sent().await.is_empty());
+    round(&mut reminders, "2026-11-30T19:00:00Z").await;
+    assert_eq!(bench.sent().await, [CHECK_IN]);
+    assert_eq!(bench.saved()["last_digest"], "2026-12-01");
+    // 09:00 in Berlin that day is 22:00 there: nothing more.
+    round(&mut reminders, "2026-12-01T08:00:00Z").await;
+    assert_eq!(bench.sent().await, [CHECK_IN]);
+}
+
+/// The status file: the check-in on the reminders' task, the summary on a record of its own,
+/// each with its interval and when it is due next.
+#[tokio::test]
+async fn the_status_file_shows_when_each_posting_is_due() {
+    use mxbot_common::supervise;
+    let bench = Bench::in_berlin(&state_file(&day(Some("2026-11-30")), &day(None))).await;
+    let alive = supervise::report("reminders under test");
+    let mut reminders = bench.start().await.report_to(&alive);
+    round(&mut reminders, "2026-12-01T08:00:00Z").await;
+    let task = |name: &str| {
+        supervise::snapshot()
+            .into_iter()
+            .find(|t| t.name == name)
+            .unwrap()
+    };
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    let check_in = task("reminders under test");
+    assert_eq!(check_in.expected, Some(day));
+    assert_eq!(
+        check_in.next_due,
+        Some(utc("2026-12-02T08:00:00Z").into()),
+        "tomorrow at nine"
+    );
+    assert_eq!(check_in.ok_total, 1);
+    let summary = task("weekly summary");
+    assert_eq!(summary.expected, Some(7 * day));
+    assert_eq!(summary.next_due, Some(utc("2026-12-06T17:00:00Z").into()));
+}

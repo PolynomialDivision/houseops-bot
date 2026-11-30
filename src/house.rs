@@ -11,8 +11,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use chrono::{Local, NaiveDate, Utc};
+use chrono::{NaiveDate, Utc};
 use mxbot_common::{
+    clock::Zone,
     format::Notify,
     live::{self, Live},
     matrix_sdk::{
@@ -55,11 +56,8 @@ struct Inner {
     settings: mxbot_common::settings::Settings<Settings>,
     /// The cards in the house room; `None` without Matrix (tests).
     cards: Option<Live<Cards>>,
-}
-
-/// The local calendar date (the container's `TZ`).
-pub fn today() -> NaiveDate {
-    Local::now().date_naive()
+    /// The house's zone (`[house] timezone`, else `TZ`, else Berlin).
+    zone: Zone,
 }
 
 /// The outbox the cards go out through.
@@ -85,6 +83,7 @@ impl House {
     ) -> Result<House> {
         let room_id = OwnedRoomId::try_from(config.room_id.as_str())
             .with_context(|| format!("[house] room_id {:?} is not a room ID", config.room_id))?;
+        let zone = Zone::or_env(config.timezone)?;
         let client = bot.client.clone();
         let outbox = cards_outbox;
         let inner = Arc::new_cyclic(|weak: &Weak<Inner>| Inner {
@@ -95,6 +94,7 @@ impl House {
             public_url,
             settings,
             cards: Some(Live::new(client, Cards(weak.clone()), outbox)),
+            zone,
         });
         let house = House { inner };
         house.cards().outbox().reconcile().await?;
@@ -115,6 +115,7 @@ impl House {
             inner: Arc::new(Inner {
                 bot: None,
                 room_id: OwnedRoomId::try_from(config.room_id.as_str()).unwrap(),
+                zone: Zone::or_env(config.timezone).unwrap(),
                 store,
                 config,
                 public_url,
@@ -150,6 +151,18 @@ impl House {
     }
     pub fn settings(&self) -> Settings {
         self.inner.settings.get()
+    }
+    /// Changes of the runtime settings (`!admin set`).
+    pub fn settings_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.settings.store().subscribe()
+    }
+    /// The house's time zone.
+    pub fn zone(&self) -> Zone {
+        self.inner.zone
+    }
+    /// The house's calendar date now.
+    pub fn today(&self) -> NaiveDate {
+        self.inner.zone.today()
     }
     pub fn room_id(&self) -> &OwnedRoomId {
         &self.inner.room_id
@@ -259,7 +272,13 @@ impl House {
     // ── Cards ─────────────────────────────────────────────────────────────────
 
     fn render_card(&self, task: &Task, state: &crate::model::State) -> render::Message {
-        render::card(task, state, &self.inner.config, self.public_url(), today())
+        render::card(
+            task,
+            state,
+            &self.inner.config,
+            self.public_url(),
+            self.today(),
+        )
     }
 
     /// Post a new task's card, with ✋/✅ as one-tap reactions; where it lives is kept

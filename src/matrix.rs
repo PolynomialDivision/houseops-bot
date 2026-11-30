@@ -31,7 +31,7 @@ use mxbot_common::{
 use tracing::{error, info, warn};
 
 use crate::{
-    house::{today, House, Origin},
+    house::{House, Origin},
     model::{Change, ClaimReaction, Status, TaskId},
     parse::{self, Action, Command, Tag},
     render,
@@ -412,7 +412,13 @@ async fn act(
             let (plain, html) = {
                 let state = house.store().read().await;
                 let task = &state.tasks[&id];
-                render::card(task, &state, house.config(), house.public_url(), today())
+                render::card(
+                    task,
+                    &state,
+                    house.config(),
+                    house.public_url(),
+                    house.today(),
+                )
             };
             reply_html(room, ev, plain, html).await;
             return Ok(());
@@ -452,7 +458,7 @@ async fn act(
                 return Ok(());
             }
         },
-        Action::Due(text) => match parse::parse_due(&text, today()) {
+        Action::Due(text) => match parse::parse_due(&text, house.today()) {
             Ok(due) => Change::Due(due),
             Err(()) => {
                 reply(house, room, ev, "📅 I couldn't read that date.\n💡 Try: fri, tomorrow, in 3 days, 3.10., 2026-10-03, none").await;

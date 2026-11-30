@@ -1,22 +1,32 @@
-//! The daily check-in and the weekly summary.
-//!
-//! A one-minute tick decides whether either is due, so a changed setting
-//! applies at once and a restart shortly after the posting time still
-//! posts. The last posting day is stored, so nothing is posted twice.
+//! The daily check-in and the weekly summary, as jobs of the shared schedule
+//! (`mxbot_common::schedule`). Their rules come from the runtime settings every round, so a
+//! changed setting applies at once; a posting the bot was down for is made up for six hours;
+//! the day of the last one is stored (`last_digest`, `last_weekly`) before it is posted, so
+//! nothing is posted twice, and a failed post is not retried into a spam loop.
 
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
-use mxbot_common::{config::TimeOfDay, send};
-use tokio::time::{interval, MissedTickBehavior};
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc, Weekday};
+use mxbot_common::{
+    schedule::{self, Delivery, Job, Ledger, Outcome, Rounds, Rule, Runner, Slot},
+    send,
+    supervise::{self, Alive},
+};
 use tracing::{info, warn};
 
 use crate::{house::House, render};
 
-/// How late a missed posting (bot was down) is still made up for.
-const CATCH_UP: Duration = Duration::hours(6);
+/// How late a missed posting (bot was down) is still made up for, on its own day.
+const CATCH_UP: Duration = Duration::from_secs(6 * 60 * 60);
 
-fn naive_time(t: TimeOfDay) -> NaiveTime {
-    NaiveTime::from_hms_opt(t.hour, t.minute, 0).expect("TimeOfDay is validated")
-}
+/// The daily check-in's job.
+const CHECK_IN: &str = "check-in";
+/// The weekly summary's job, and its record in the status file.
+const SUMMARY: &str = "weekly summary";
+
+/// No round of [`run`] for this long: the task counts as hung (rounds are at most
+/// [`schedule::MAX_SLEEP`] apart; a post may wait for the homeserver a while).
+pub const STALLED_AFTER: Duration = Duration::from_secs(2 * 15 * 60 + 10 * 60);
 
 pub fn parse_weekday(s: &str) -> Weekday {
     match s.trim().to_lowercase().as_str() {
@@ -30,64 +40,101 @@ pub fn parse_weekday(s: &str) -> Weekday {
     }
 }
 
-/// Whether a daily posting at `at` is due at `now` (local date and time),
-/// given the day it last ran.
-pub fn due(
-    now_date: NaiveDate,
-    now_time: NaiveTime,
-    at: NaiveTime,
-    last: Option<NaiveDate>,
-) -> bool {
-    if last == Some(now_date) || now_time < at {
-        return false;
-    }
-    now_time - at <= CATCH_UP
-}
-
-pub async fn run(house: House) {
-    let mut tick = interval(std::time::Duration::from_secs(60));
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut reminders = Reminders::new(house);
-    loop {
-        tick.tick().await;
-        reminders.round(Utc::now()).await;
-    }
+/// The reminders for the rest of the bot's life: a round at each posting time, at least every
+/// 15 minutes, and at once when a setting changes. The check-in reports to `alive`, the summary
+/// to its own record ("weekly summary").
+pub async fn run(house: House, alive: Alive) {
+    let changes = house.settings_changes();
+    let reminders = Reminders::new(house).report_to(&alive);
+    schedule::drive(reminders, Some(alive), schedule::MAX_SLEEP, Some(changes)).await
 }
 
 /// The check-in and the summary, one round at a time (`now`: when it runs).
 pub(crate) struct Reminders {
     house: House,
+    check_in: Runner,
+    summary: Runner,
 }
 
 impl Reminders {
     pub(crate) fn new(house: House) -> Self {
-        Self { house }
+        let zone = house.zone();
+        let settings = house.clone();
+        let check_in = Job::new(CHECK_IN, zone, Delivery::AtMostOnce, CATCH_UP, move || {
+            let s = settings.settings();
+            s.digest_enabled.then(|| Rule::daily(s.digest_time))
+        })
+        .within_its_day();
+        let settings = house.clone();
+        let summary = Job::new(SUMMARY, zone, Delivery::AtMostOnce, CATCH_UP, move || {
+            let s = settings.settings();
+            s.weekly_enabled.then(|| Rule::Weekly {
+                day: parse_weekday(&s.weekly_day),
+                at: s.weekly_time,
+            })
+        })
+        .within_its_day();
+        Self {
+            house,
+            check_in: Runner::new(check_in),
+            summary: Runner::new(summary),
+        }
     }
 
-    /// One round at `now`: post what is due.
-    pub(crate) async fn round(&mut self, now: chrono::DateTime<Utc>) {
+    pub(crate) fn report_to(mut self, alive: &Alive) -> Self {
+        self.check_in = self.check_in.report_to(alive.clone());
+        self.summary = self.summary.report_to(supervise::report(SUMMARY));
+        self
+    }
+
+    /// One round at `now`: post what is due. Returns when the next is due.
+    pub(crate) async fn round(&mut self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let house = &self.house;
-        let now = now.with_timezone(&Local);
-        let (date, time) = (now.date_naive(), now.time());
-        let settings = house.settings();
-        let (last_digest, last_weekly) = {
-            let state = house.store().read().await;
-            (state.last_digest, state.last_weekly)
-        };
-        if settings.digest_enabled && due(date, time, naive_time(settings.digest_time), last_digest)
-        {
-            daily(house, date, settings.stale_days).await;
-        }
-        if settings.weekly_enabled
-            && date.weekday() == parse_weekday(&settings.weekly_day)
-            && due(date, time, naive_time(settings.weekly_time), last_weekly)
-        {
-            weekly(house, date).await;
-        }
+        let ledger = Posted(house);
+        let stale_days = house.settings().stale_days;
+        let mut check_in = |slot: Slot| daily(house, slot.local.date(), stale_days);
+        let next_check_in = self.check_in.round(&ledger, now, &mut check_in).await;
+        let mut summary = |slot: Slot| weekly(house, slot.local.date());
+        let next_summary = self.summary.round(&ledger, now, &mut summary).await;
+        schedule::earliest([next_check_in, next_summary])
     }
 }
 
-async fn daily(house: &House, today: NaiveDate, stale_days: u32) {
+impl Rounds for Reminders {
+    async fn round(&mut self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        Reminders::round(self, now).await
+    }
+}
+
+/// The day of the last check-in and summary, in the task store.
+struct Posted<'a>(&'a House);
+
+impl Ledger for Posted<'_> {
+    async fn is_done(&self, entry: &str, slot: &Slot) -> anyhow::Result<bool> {
+        let state = self.0.store().read().await;
+        let last = if entry == CHECK_IN {
+            state.last_digest
+        } else {
+            state.last_weekly
+        };
+        Ok(last == Some(slot.local.date()))
+    }
+
+    async fn mark_done(&self, entry: &str, slot: &Slot) -> anyhow::Result<()> {
+        let day = slot.local.date();
+        if entry == CHECK_IN {
+            self.0.store().mark_reminded(&[], day).await;
+        } else {
+            self.0.store().mark_weekly(day).await;
+        }
+        Ok(())
+    }
+}
+
+/// Not posted: it runs at most once, so this is reported as given up.
+const NOT_POSTED: Outcome = Outcome::RetryIn(Duration::ZERO);
+
+async fn daily(house: &House, today: NaiveDate, stale_days: u32) -> Outcome {
     let (text, ids, names) = {
         let state = house.store().read().await;
         let digest = render::digest(&state, today, stale_days);
@@ -103,22 +150,29 @@ async fn daily(house: &House, today: NaiveDate, stale_days: u32) {
     house.store().mark_reminded(&ids, today).await;
     let Some(text) = text else {
         info!("Daily check-in: nothing needs attention");
-        return;
+        return Outcome::Skipped;
     };
-    let Some(room) = house.room() else { return };
+    let Some(room) = house.room() else {
+        return NOT_POSTED;
+    };
     // Mentions notify the assignees named in it. That is the point.
     let message = crate::outgoing::digest(&text, &names);
     match send::post(&room, &message, &send::SendKey::fresh()).await {
-        Ok(_) => info!("Daily check-in posted ({} task(s))", ids.len()),
-        Err(e) => warn!("Could not post the daily check-in: {e}"),
+        Ok(_) => {
+            info!("Daily check-in posted ({} task(s))", ids.len());
+            Outcome::Done
+        }
+        Err(e) => {
+            warn!("Could not post the daily check-in: {e}");
+            NOT_POSTED
+        }
     }
 }
 
-async fn weekly(house: &House, today: NaiveDate) {
-    let since = Local
-        .from_local_datetime(&(today - Duration::days(7)).and_time(NaiveTime::MIN))
-        .earliest()
-        .map_or_else(|| Utc::now() - Duration::days(7), |t| t.with_timezone(&Utc));
+async fn weekly(house: &House, today: NaiveDate) -> Outcome {
+    let since = house
+        .zone()
+        .at((today - TimeDelta::days(7)).and_time(NaiveTime::MIN));
     let (text, names) = {
         let state = house.store().read().await;
         let names: std::collections::HashMap<String, String> =
@@ -126,42 +180,25 @@ async fn weekly(house: &House, today: NaiveDate) {
         (render::weekly_message(&state, since), names)
     };
     house.store().mark_weekly(today).await;
-    let (Some(text), Some(room)) = (text, house.room()) else {
-        return;
+    let Some(text) = text else {
+        return Outcome::Skipped;
+    };
+    let Some(room) = house.room() else {
+        return NOT_POSTED;
     };
     let message = crate::outgoing::weekly(&text, &names);
-    if let Err(e) = send::post(&room, &message, &send::SendKey::fresh()).await {
-        warn!("Could not post the weekly summary: {e}");
+    match send::post(&room, &message, &send::SendKey::fresh()).await {
+        Ok(_) => Outcome::Done,
+        Err(e) => {
+            warn!("Could not post the weekly summary: {e}");
+            NOT_POSTED
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).unwrap()
-    }
-
-    #[test]
-    fn postings_are_due_once_after_their_time_and_caught_up_briefly() {
-        let day = NaiveDate::from_ymd_opt(2026, 9, 27).unwrap();
-        let yesterday = day.pred_opt();
-        assert!(!due(day, t(8, 59), t(9, 0), yesterday));
-        assert!(due(day, t(9, 0), t(9, 0), yesterday));
-        assert!(
-            due(day, t(14, 0), t(9, 0), None),
-            "restart within the catch-up window"
-        );
-        assert!(
-            !due(day, t(16, 0), t(9, 0), yesterday),
-            "too late to be useful"
-        );
-        assert!(
-            !due(day, t(9, 30), t(9, 0), Some(day)),
-            "already posted today"
-        );
-    }
 
     #[test]
     fn weekday_names() {

@@ -10,7 +10,11 @@ mod store;
 mod web;
 
 use anyhow::{Context, Result};
-use mxbot_common::{settings::Settings, supervise::supervise, Bot};
+use mxbot_common::{
+    settings::Settings,
+    supervise::{supervise, supervise_ticking},
+    Bot,
+};
 use tracing::{info, warn};
 
 use crate::{config::Config, house::House, store::Store};
@@ -78,7 +82,10 @@ fn spawn_background(house: &House, web: Option<config::WebConfig>) {
     } else {
         info!("No [web] section, web interface disabled");
     }
-    supervise("reminders", reminders::run(house.clone()));
+    let house_now = house.clone();
+    supervise_ticking("reminders", reminders::STALLED_AFTER, |alive| {
+        reminders::run(house_now, alive)
+    });
     if let Some(cards) = house.live_cards() {
         // card posts and edits that had to wait (the homeserver away): when it is back
         supervise("card updates", cards.clone().run());

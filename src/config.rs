@@ -1,7 +1,10 @@
 //! Configuration: `[house]`, `[web]`, `[reminders]` plus the shared Matrix
 //! sections.
 
-use mxbot_common::config::{MatrixConfig, SecurityConfig, TimeOfDay};
+use mxbot_common::{
+    clock::Zone,
+    config::{MatrixConfig, SecurityConfig, TimeOfDay},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -28,6 +31,10 @@ pub struct HouseConfig {
     pub locations: Vec<String>,
     #[serde(default = "default_categories")]
     pub categories: Vec<Category>,
+    /// The house's time zone (when the check-in goes out, what "today" is); without it `TZ`,
+    /// else Europe/Berlin (`Zone::or_env`).
+    #[serde(default)]
+    pub timezone: Option<Zone>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq, Eq)]
