@@ -47,9 +47,27 @@ pub fn due(
 pub async fn run(house: House) {
     let mut tick = interval(std::time::Duration::from_secs(60));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut reminders = Reminders::new(house);
     loop {
         tick.tick().await;
-        let now = Local::now();
+        reminders.round(Utc::now()).await;
+    }
+}
+
+/// The check-in and the summary, one round at a time (`now`: when it runs).
+pub(crate) struct Reminders {
+    house: House,
+}
+
+impl Reminders {
+    pub(crate) fn new(house: House) -> Self {
+        Self { house }
+    }
+
+    /// One round at `now`: post what is due.
+    pub(crate) async fn round(&mut self, now: chrono::DateTime<Utc>) {
+        let house = &self.house;
+        let now = now.with_timezone(&Local);
         let (date, time) = (now.date_naive(), now.time());
         let settings = house.settings();
         let (last_digest, last_weekly) = {
@@ -58,13 +76,13 @@ pub async fn run(house: House) {
         };
         if settings.digest_enabled && due(date, time, naive_time(settings.digest_time), last_digest)
         {
-            daily(&house, date, settings.stale_days).await;
+            daily(house, date, settings.stale_days).await;
         }
         if settings.weekly_enabled
             && date.weekday() == parse_weekday(&settings.weekly_day)
             && due(date, time, naive_time(settings.weekly_time), last_weekly)
         {
-            weekly(&house, date).await;
+            weekly(house, date).await;
         }
     }
 }
