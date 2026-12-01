@@ -305,6 +305,112 @@ mod tests {
         Utc::now()
     }
 
+    /// `state.json` as the image before this one leaves it, every field set.
+    fn every_field() -> serde_json::Value {
+        serde_json::json!({
+            "next_id": 2,
+            "tasks": {"1": {
+                "id": 1,
+                "title": "Fix the tap",
+                "description": "It drips",
+                "status": "waiting",
+                "priority": "urgent",
+                "location": "Kitchen",
+                "category": "Plumbing",
+                "assignee": "@alice:example.org",
+                "waiting_on": "the landlord",
+                "due": "2026-12-05",
+                "created_by": "@bob:example.org",
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-30T10:00:00Z",
+                "closed_at": "2026-11-30T09:00:00Z",
+                "closed_by": "@bob:example.org",
+                "attachments": [{
+                    "id": "0a1b2c", "file_name": "tap.jpg", "mime": "image/jpeg", "size": 3,
+                    "added_by": "@bob:example.org", "added_at": "2026-11-29T10:01:00Z"
+                }],
+                "history": [
+                    {"at": "2026-11-29T10:00:00Z", "actor": "@bob:example.org", "kind": "created"},
+                    {"at": "2026-11-29T10:02:00Z", "actor": "@bob:example.org", "kind": "comment", "text": "Cold water"},
+                    {"at": "2026-11-29T10:03:00Z", "actor": "@alice:example.org", "kind": "changed", "what": "status → Waiting"},
+                    {"at": "2026-11-29T10:01:00Z", "actor": "@bob:example.org", "kind": "attachment", "file_name": "tap.jpg"}
+                ],
+                "card": {"room_id": "!house:example.org", "event_id": "$card"},
+                "last_reminded": "2026-11-30"
+            }},
+            "sessions": [{
+                "token_hash": hash_token("token-of-alice"),
+                "user_id": "@alice:example.org",
+                "created_at": "2026-11-29T12:00:00Z"
+            }],
+            "claim_reactions": {"$claim": {"task": 1, "user_id": "@alice:example.org"}},
+            "members": {"@alice:example.org": "Alice", "@bob:example.org": "Bob"},
+            "version": 7,
+            "last_digest": "2026-11-30",
+            "last_weekly": "2026-11-29"
+        })
+    }
+
+    #[tokio::test]
+    async fn a_state_file_with_every_field_the_image_before_wrote_is_carried_on() {
+        let before = every_field();
+        // every field is one the image before knows
+        let parsed: State = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), before);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("state.json"), before.to_string()).unwrap();
+        let store = Store::open(dir.path()).await.unwrap();
+        let at = |s: &str| s.parse::<DateTime<Utc>>().unwrap();
+        // the sign-in stays, the claim tap is remembered once
+        assert_eq!(
+            store
+                .session_user("token-of-alice", at("2026-12-01T12:00:00Z"))
+                .await
+                .as_deref(),
+            Some("@alice:example.org")
+        );
+        let claim = store.take_claim("$claim").await.unwrap();
+        assert_eq!(
+            (claim.task, claim.user_id.as_str()),
+            (1, "@alice:example.org")
+        );
+        assert!(store.take_claim("$claim").await.is_none());
+        // numbers keep counting
+        let task = store
+            .create(
+                Draft {
+                    title: "Oil the door".into(),
+                    ..Default::default()
+                },
+                "@bob:example.org",
+                at("2026-12-01T12:00:00Z"),
+            )
+            .await;
+        assert_eq!(task.id, 3);
+
+        // a restart: what the file has now
+        drop(store);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("state.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            saved["tasks"]["1"], before["tasks"]["1"],
+            "the task as it was"
+        );
+        assert_eq!(saved["claim_reactions"], serde_json::json!({}));
+        assert_eq!(saved["sessions"], before["sessions"]);
+        assert_eq!(saved["members"], before["members"]);
+        assert_eq!(saved["version"], 9, "two changes");
+        assert_eq!(saved["last_digest"], "2026-11-30");
+        assert_eq!(saved["last_weekly"], "2026-11-29");
+        assert_eq!(saved["next_id"], 3);
+        let reopened = Store::open(dir.path()).await.unwrap();
+        assert!(reopened.take_claim("$claim").await.is_none());
+        // the entry is there, its bytes are not in this test's store
+        assert!(reopened.attachment("0a1b2c").await.is_none());
+    }
+
     #[tokio::test]
     async fn changes_persist_and_bump_the_version() {
         let dir = tempfile::tempdir().unwrap();
