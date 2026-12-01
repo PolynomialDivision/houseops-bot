@@ -163,14 +163,16 @@ impl Bench {
     }
 
     async fn task(&self) -> (Status, Option<String>) {
-        let state = self.house.store().read().await;
-        let task = &state.tasks[&1];
-        (task.status, task.assignee.clone())
+        self.house.store().read(|state| {
+            let task = &state.tasks[&1];
+            (task.status, task.assignee.clone())
+        })
     }
 
     async fn card(&self) -> String {
-        let state = self.house.store().read().await;
-        state.tasks[&1].card.as_ref().unwrap().event_id.clone()
+        self.house
+            .store()
+            .read(|state| state.tasks[&1].card.as_ref().unwrap().event_id.clone())
     }
 }
 
@@ -270,7 +272,7 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
         )
         .await;
     assert_eq!(card_edits(&bench, &card).await.len(), 1);
-    assert_eq!(bench.house.store().read().await.tasks[&1].history.len(), 3);
+    assert_eq!(bench.house.store().read(|s| s.tasks[&1].history.len()), 3);
 }
 
 /// A card the image before the update posted, as its state file has it: a tap edits that card,
@@ -331,7 +333,7 @@ async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
                 .into_raw_sync()],
         )
         .await;
-    assert!(bench.house.store().read().await.tasks[&1].card.is_none());
+    assert!(bench.house.store().read(|s| s.tasks[&1].card.is_none()));
     let tried = bench.server.sent().await.len();
     away.set(false);
 
@@ -364,7 +366,7 @@ async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
         .map(|s| s.first_line())
         .collect();
     assert_eq!(posts, ["🟠 #1 Fix the tap"]);
-    let card = house.store().read().await.tasks[&1].card.clone().unwrap();
+    let card = house.store().read(|s| s.tasks[&1].card.clone().unwrap());
     let buttons: Vec<(&str, &str)> = after
         .iter()
         .filter(|s| s.event_type == "m.reaction")
@@ -564,7 +566,7 @@ async fn a_task_the_server_sends_twice_is_created_once() {
     };
     bench.deliver(HOUSE, vec![asked()]).await;
     bench.deliver(HOUSE, vec![asked()]).await;
-    assert_eq!(bench.house.store().read().await.tasks.len(), 1);
+    assert_eq!(bench.house.store().read(|s| s.tasks.len()), 1);
 }
 
 // ── The sign-in link (`!web`) ─────────────────────────────────────────────────

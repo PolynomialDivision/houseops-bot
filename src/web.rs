@@ -230,7 +230,12 @@ async fn bootstrap(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let me = user(&house, &headers).await?;
-    let state = house.store().read().await;
+    Ok(Json(house.store().read(|state| board(&house, state, &me))))
+}
+
+/// The board as the page shows it: the house, who is in it, every task.
+fn board(house: &House, state: &crate::model::State, me: &str) -> Value {
+    let me = me.to_owned();
     let mut people: BTreeMap<String, String> = state.members.clone();
     people
         .entry(me.clone())
@@ -248,7 +253,7 @@ async fn bootstrap(
         .map(|(id, name)| json!({ "id": id, "name": name, "member": state.members.contains_key(id) }))
         .collect();
     members.sort_by_key(|m| m["name"].as_str().unwrap_or_default().to_lowercase());
-    Ok(Json(json!({
+    json!({
         "me": { "id": me, "name": state.name_of(&me) },
         "house": {
             "name": house.config().name,
@@ -259,12 +264,12 @@ async fn bootstrap(
         "people": members,
         "version": state.version,
         "tasks": state.tasks.values().collect::<Vec<_>>(),
-    })))
+    })
 }
 
 async fn version(State(house): State<House>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     user(&house, &headers).await?;
-    let v = house.store().read().await.version;
+    let v = house.store().read(|state| state.version);
     Ok(Json(json!({ "version": v })))
 }
 

@@ -155,9 +155,7 @@ async fn thread_task(house: &House, ev: &OriginalSyncRoomMessageEvent) -> Option
     };
     house
         .store()
-        .read()
-        .await
-        .task_by_card(thread.event_id.as_str())
+        .read(|state| state.task_by_card(thread.event_id.as_str()))
 }
 
 async fn remember_sender(house: &House, room: &Room, sender: &OwnedUserId) {
@@ -285,10 +283,9 @@ async fn on_message(
             }
         }
         Command::List(filter) => {
-            let (plain, html) = {
-                let state = house.store().read().await;
-                render::list(&state, house.config(), filter, sender, house.public_url())
-            };
+            let (plain, html) = house.store().read(|state| {
+                render::list(state, house.config(), filter, sender, house.public_url())
+            });
             reply_html(room, ev, plain, html).await;
         }
         Command::Help => {
@@ -402,24 +399,23 @@ async fn act(
     html: Option<&str>,
 ) -> anyhow::Result<()> {
     let sender = ev.sender.as_str();
-    let exists = house.store().read().await.tasks.contains_key(&id);
+    let exists = house.store().read(|state| state.tasks.contains_key(&id));
     if !exists {
         reply(house, room, ev, &format!("🔍 There is no task #{id}.")).await;
         return Ok(());
     }
     let change = match action {
         Action::Show => {
-            let (plain, html) = {
-                let state = house.store().read().await;
+            let (plain, html) = house.store().read(|state| {
                 let task = &state.tasks[&id];
                 render::card(
                     task,
-                    &state,
+                    state,
                     house.config(),
                     house.public_url(),
                     house.today(),
                 )
-            };
+            });
             reply_html(room, ev, plain, html).await;
             return Ok(());
         }
@@ -466,7 +462,7 @@ async fn act(
             }
         },
         Action::Assign(text) => {
-            let members = house.store().read().await.members.clone();
+            let members = house.store().read(|state| state.members.clone());
             match parse::resolve_person(&text, html, sender, &members) {
                 Ok(person) => Change::Assignee(person),
                 Err(()) => {
@@ -618,12 +614,17 @@ fn is_done(key: &str) -> bool {
 
 async fn on_reaction(house: &House, event: &Event, reaction: &Reaction) {
     let (event_id, key) = (&reaction.target, &reaction.key);
-    let Some(id) = house.store().read().await.task_by_card(event_id.as_str()) else {
+    let Some(id) = house
+        .store()
+        .read(|state| state.task_by_card(event_id.as_str()))
+    else {
         return;
     };
     let sender = event.sender.as_str();
     let result = if is_claim(key) {
-        let assignee = house.store().read().await.tasks[&id].assignee.clone();
+        let assignee = house
+            .store()
+            .read(|state| state.tasks[&id].assignee.clone());
         // Taking over someone else's task goes through !assign, deliberately.
         if assignee.as_deref().is_some_and(|a| a != sender) {
             return;
@@ -671,13 +672,12 @@ async fn on_redaction(house: &House, redaction: Redaction) {
     let Some(claim) = house.store().take_claim(redacted.as_str()).await else {
         return;
     };
-    let still_theirs = house
-        .store()
-        .read()
-        .await
-        .tasks
-        .get(&claim.task)
-        .is_some_and(|t| t.is_open() && t.assignee.as_deref() == Some(claim.user_id.as_str()));
+    let still_theirs = house.store().read(|state| {
+        state
+            .tasks
+            .get(&claim.task)
+            .is_some_and(|t| t.is_open() && t.assignee.as_deref() == Some(claim.user_id.as_str()))
+    });
     if still_theirs {
         if let Err(e) = house
             .change(

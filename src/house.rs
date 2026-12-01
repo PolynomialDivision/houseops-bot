@@ -321,10 +321,7 @@ impl House {
         let names = self
             .inner
             .store
-            .read()
-            .await
-            .members
-            .clone()
+            .read(|state| state.members.clone())
             .into_iter()
             .collect();
         let note = crate::outgoing::thread_note(text, &names, &notify, &root);
@@ -353,17 +350,18 @@ impl live::Source for Cards {
         let Some(house) = self.house() else {
             return Vec::new();
         };
-        let state = house.store().read().await;
-        state
-            .tasks
-            .values()
-            .filter_map(|task| {
-                let card = task.card.as_ref()?;
-                let room = OwnedRoomId::try_from(card.room_id.as_str()).ok()?;
-                let event = OwnedEventId::try_from(card.event_id.as_str()).ok()?;
-                Some(live::Shown::new(card_id(task.id), &room, &event).taps())
-            })
-            .collect()
+        house.store().read(|state| {
+            state
+                .tasks
+                .values()
+                .filter_map(|task| {
+                    let card = task.card.as_ref()?;
+                    let room = OwnedRoomId::try_from(card.room_id.as_str()).ok()?;
+                    let event = OwnedEventId::try_from(card.event_id.as_str()).ok()?;
+                    Some(live::Shown::new(card_id(task.id), &room, &event).taps())
+                })
+                .collect()
+        })
     }
 
     async fn render(&self, id: &str, room: &RoomId, purpose: live::Purpose) -> Option<live::View> {
@@ -372,12 +370,11 @@ impl live::Source for Cards {
         if room != house.room_id() {
             return None;
         }
-        let (plain, html, priority) = {
-            let state = house.store().read().await;
+        let (plain, html, priority) = house.store().read(|state| {
             let task = state.tasks.get(&id)?;
-            let (plain, html) = house.render_card(task, &state);
-            (plain, html, task.priority)
-        };
+            let (plain, html) = house.render_card(task, state);
+            Some((plain, html, task.priority))
+        })?;
         let message = match purpose {
             live::Purpose::Post => {
                 let ping_room = priority == Priority::Urgent && house.settings().urgent_pings_room;

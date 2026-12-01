@@ -1,18 +1,17 @@
 //! The single source of truth both interfaces read and write.
 //!
-//! State lives in memory behind one mutex and is written to
-//! `store/state.json` after every change; attachment files sit next to it in
-//! `store/attachments/`. Every change bumps `State::version`, which the web
-//! interface polls and the Matrix side uses to refresh task cards.
+//! State lives in memory and in `store/state.json` (a `persist::JsonFile`: every change is
+//! saved under its lock); attachment files sit next to it in `store/attachments/`. Every
+//! change bumps `State::version`, which the web interface polls and the Matrix side uses to
+//! refresh task cards.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
+use mxbot_common::persist::{self, IfDamaged, JsonFile, NotSaved};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, MutexGuard};
-use tracing::error;
 
 use crate::model::{
     Attachment, CardRef, Change, ClaimReaction, Draft, HistoryKind, Session, State, Task, TaskId,
@@ -24,8 +23,7 @@ const MAX_SESSIONS_PER_USER: usize = 8;
 pub const SESSION_DAYS: i64 = 400;
 
 pub struct Store {
-    state: Mutex<State>,
-    path: PathBuf,
+    state: JsonFile<State>,
     attachments_dir: PathBuf,
 }
 
@@ -48,41 +46,49 @@ pub fn hash_token(token: &str) -> String {
 
 impl Store {
     pub async fn open(store_dir: &Path) -> Result<Store> {
-        let path = store_dir.join("state.json");
-        let state: State = mxbot_common::persist::load_json_or_default(&path).await?;
+        // A damaged file stops the start: it holds the house's tasks.
+        let state = JsonFile::open(store_dir.join("state.json"), IfDamaged::Fail).await?;
         let attachments_dir = store_dir.join("attachments");
         tokio::fs::create_dir_all(&attachments_dir)
             .await
             .with_context(|| format!("Creating {}", attachments_dir.display()))?;
         Ok(Store {
-            state: Mutex::new(state),
-            path,
+            state,
             attachments_dir,
         })
     }
 
-    /// Read access. Keep the guard short. Every change waits on it.
-    pub async fn read(&self) -> MutexGuard<'_, State> {
-        self.state.lock().await
+    /// Look at the state: `f` runs under the lock every change takes, keep it short.
+    pub fn read<R>(&self, f: impl FnOnce(&State) -> R) -> R {
+        self.state.read(f)
     }
 
-    async fn save(&self, state: &mut State) {
-        state.version += 1;
-        if let Err(e) = mxbot_common::persist::save_json_atomic(&self.path, &*state).await {
-            error!("Could not save state: {e:#}");
-        }
+    /// Apply `f`, which says whether it changed something; a change bumps the version and is
+    /// saved. A failed save is logged: the change stays and the next one saves it.
+    async fn change<R>(&self, f: impl FnOnce(&mut State) -> (R, bool)) -> R {
+        self.state
+            .change(|state| {
+                let (value, changed) = f(state);
+                if changed {
+                    state.version += 1;
+                }
+                value
+            })
+            .await
+            .unwrap_or_else(NotSaved::logged)
     }
 
     pub async fn create(&self, draft: Draft, actor: &str, now: DateTime<Utc>) -> Task {
-        let mut state = self.state.lock().await;
-        state.next_id = state
-            .next_id
-            .max(state.tasks.keys().max().copied().unwrap_or(0))
-            + 1;
-        let task = Task::new(state.next_id, draft, actor, now);
-        state.tasks.insert(task.id, task.clone());
-        self.save(&mut state).await;
-        task
+        self.change(|state| {
+            state.next_id = state
+                .next_id
+                .max(state.tasks.keys().max().copied().unwrap_or(0))
+                + 1;
+            let task = Task::new(state.next_id, draft, actor, now);
+            state.tasks.insert(task.id, task.clone());
+            (task, true)
+        })
+        .await
     }
 
     /// Apply `changes` in order. Changes that turn out to be no-ops are
@@ -94,88 +100,99 @@ impl Store {
         changes: Vec<Change>,
         now: DateTime<Utc>,
     ) -> Result<Updated> {
-        let mut state = self.state.lock().await;
-        let Some(task) = state.tasks.get_mut(&id) else {
-            bail!("There is no task #{id}.");
-        };
-        let mut applied = Vec::new();
-        for change in changes {
-            if let Some(kind) = task.apply(change.clone(), actor, now) {
-                applied.push((change, kind));
+        self.change(|state| {
+            let Some(task) = state.tasks.get_mut(&id) else {
+                return (Err(anyhow!("There is no task #{id}.")), false);
+            };
+            let mut applied = Vec::new();
+            for change in changes {
+                if let Some(kind) = task.apply(change.clone(), actor, now) {
+                    applied.push((change, kind));
+                }
             }
-        }
-        let task = task.clone();
-        if !applied.is_empty() {
-            self.save(&mut state).await;
-        }
-        Ok(Updated {
-            task,
-            changes: applied,
+            let changed = !applied.is_empty();
+            let updated = Updated {
+                task: task.clone(),
+                changes: applied,
+            };
+            (Ok(updated), changed)
         })
+        .await
     }
 
     pub async fn set_card(&self, id: TaskId, card: CardRef) {
-        let mut state = self.state.lock().await;
-        if let Some(task) = state.tasks.get_mut(&id) {
-            task.card = Some(card);
-            self.save(&mut state).await;
-        }
+        self.change(|state| match state.tasks.get_mut(&id) {
+            Some(task) => {
+                task.card = Some(card);
+                ((), true)
+            }
+            None => ((), false),
+        })
+        .await
     }
 
     pub async fn remember_names(&self, names: impl IntoIterator<Item = (String, String)>) {
-        let mut state = self.state.lock().await;
-        let mut changed = false;
-        for (id, name) in names {
-            if state.members.get(&id) != Some(&name) {
-                state.members.insert(id, name);
-                changed = true;
+        self.change(|state| {
+            let mut changed = false;
+            for (id, name) in names {
+                if state.members.get(&id) != Some(&name) {
+                    state.members.insert(id, name);
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            self.save(&mut state).await;
-        }
+            ((), changed)
+        })
+        .await
     }
 
     // ── Claim reactions ───────────────────────────────────────────────────────
 
     pub async fn remember_claim(&self, reaction_id: String, claim: ClaimReaction) {
-        let mut state = self.state.lock().await;
-        state.claim_reactions.insert(reaction_id, claim);
-        // Forget reactions on closed tasks; they can no longer matter.
-        let open: Vec<TaskId> = state
-            .tasks
-            .values()
-            .filter(|t| t.is_open())
-            .map(|t| t.id)
-            .collect();
-        state.claim_reactions.retain(|_, c| open.contains(&c.task));
-        self.save(&mut state).await;
+        self.change(|state| {
+            state.claim_reactions.insert(reaction_id, claim);
+            // Forget reactions on closed tasks; they can no longer matter.
+            let open: Vec<TaskId> = state
+                .tasks
+                .values()
+                .filter(|t| t.is_open())
+                .map(|t| t.id)
+                .collect();
+            state.claim_reactions.retain(|_, c| open.contains(&c.task));
+            ((), true)
+        })
+        .await
     }
 
     pub async fn take_claim(&self, reaction_id: &str) -> Option<ClaimReaction> {
-        let mut state = self.state.lock().await;
-        let claim = state.claim_reactions.remove(reaction_id)?;
-        self.save(&mut state).await;
-        Some(claim)
+        self.change(|state| {
+            let claim = state.claim_reactions.remove(reaction_id);
+            let changed = claim.is_some();
+            (claim, changed)
+        })
+        .await
     }
 
     // ── Reminder bookkeeping ──────────────────────────────────────────────────
 
     pub async fn mark_reminded(&self, ids: &[TaskId], day: chrono::NaiveDate) {
-        let mut state = self.state.lock().await;
-        for id in ids {
-            if let Some(t) = state.tasks.get_mut(id) {
-                t.last_reminded = Some(day);
+        self.change(|state| {
+            for id in ids {
+                if let Some(t) = state.tasks.get_mut(id) {
+                    t.last_reminded = Some(day);
+                }
             }
-        }
-        state.last_digest = Some(day);
-        self.save(&mut state).await;
+            state.last_digest = Some(day);
+            ((), true)
+        })
+        .await
     }
 
     pub async fn mark_weekly(&self, day: chrono::NaiveDate) {
-        let mut state = self.state.lock().await;
-        state.last_weekly = Some(day);
-        self.save(&mut state).await;
+        self.change(|state| {
+            state.last_weekly = Some(day);
+            ((), true)
+        })
+        .await
     }
 
     // ── Web sessions ──────────────────────────────────────────────────────────
@@ -183,56 +200,60 @@ impl Store {
     /// A new sign-in token for `user_id`; only its hash is kept.
     pub async fn new_session(&self, user_id: &str, now: DateTime<Utc>) -> String {
         let token = random_hex(32);
-        let mut state = self.state.lock().await;
-        state.sessions.push(Session {
-            token_hash: hash_token(&token),
-            user_id: user_id.to_owned(),
-            created_at: now,
-        });
-        let mine: Vec<usize> = state
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.user_id == user_id)
-            .map(|(i, _)| i)
-            .collect();
-        if mine.len() > MAX_SESSIONS_PER_USER {
-            let drop = mine[0];
-            state.sessions.remove(drop);
-        }
-        self.save(&mut state).await;
+        self.change(|state| {
+            state.sessions.push(Session {
+                token_hash: hash_token(&token),
+                user_id: user_id.to_owned(),
+                created_at: now,
+            });
+            let mine: Vec<usize> = state
+                .sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.user_id == user_id)
+                .map(|(i, _)| i)
+                .collect();
+            if mine.len() > MAX_SESSIONS_PER_USER {
+                let drop = mine[0];
+                state.sessions.remove(drop);
+            }
+            ((), true)
+        })
+        .await;
         token
     }
 
     /// The user of a web session that hasn't expired by `now`.
     pub async fn session_user(&self, token: &str, now: DateTime<Utc>) -> Option<String> {
         let hash = hash_token(token);
-        let state = self.state.lock().await;
-        state
-            .sessions
-            .iter()
-            .find(|s| s.token_hash == hash)
-            .filter(|s| now - s.created_at < chrono::Duration::days(SESSION_DAYS))
-            .map(|s| s.user_id.clone())
+        self.state.read(|state| {
+            state
+                .sessions
+                .iter()
+                .find(|s| s.token_hash == hash)
+                .filter(|s| now - s.created_at < chrono::Duration::days(SESSION_DAYS))
+                .map(|s| s.user_id.clone())
+        })
     }
 
     /// Sign `user_id` out everywhere; returns how many sessions ended.
     pub async fn revoke_sessions(&self, user_id: &str) -> usize {
-        let mut state = self.state.lock().await;
-        let before = state.sessions.len();
-        state.sessions.retain(|s| s.user_id != user_id);
-        let n = before - state.sessions.len();
-        if n > 0 {
-            self.save(&mut state).await;
-        }
-        n
+        self.change(|state| {
+            let before = state.sessions.len();
+            state.sessions.retain(|s| s.user_id != user_id);
+            let n = before - state.sessions.len();
+            (n, n > 0)
+        })
+        .await
     }
 
     pub async fn end_session(&self, token: &str) {
         let hash = hash_token(token);
-        let mut state = self.state.lock().await;
-        state.sessions.retain(|s| s.token_hash != hash);
-        self.save(&mut state).await;
+        self.change(|state| {
+            state.sessions.retain(|s| s.token_hash != hash);
+            ((), true)
+        })
+        .await
     }
 
     // ── Attachments ───────────────────────────────────────────────────────────
@@ -248,7 +269,7 @@ impl Store {
         now: DateTime<Utc>,
     ) -> Result<Attachment> {
         let id = random_hex(12);
-        tokio::fs::write(self.attachments_dir.join(&id), data)
+        persist::save_bytes_atomic(&self.attachments_dir.join(&id), data)
             .await
             .context("Writing attachment")?;
         Ok(Attachment {
@@ -266,15 +287,14 @@ impl Store {
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
-        let meta = {
-            let state = self.state.lock().await;
+        let meta = self.state.read(|state| {
             state
                 .tasks
                 .values()
                 .flat_map(|t| &t.attachments)
                 .find(|a| a.id == id)
-                .cloned()?
-        };
+                .cloned()
+        })?;
         let data = tokio::fs::read(self.attachments_dir.join(id)).await.ok()?;
         Some((meta, data))
     }
@@ -421,7 +441,7 @@ mod tests {
         };
         let task = store.create(draft, "@a:x", now()).await;
         assert_eq!(task.id, 1);
-        let v1 = store.read().await.version;
+        let v1 = store.read(|s| s.version);
 
         let up = store
             .update(
@@ -436,10 +456,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(up.changes.len(), 1, "the repeat is a no-op");
-        assert!(store.read().await.version > v1);
+        assert!(store.read(|s| s.version) > v1);
 
         let reopened = Store::open(dir.path()).await.unwrap();
-        assert_eq!(reopened.read().await.tasks[&1].status, Status::Done);
+        assert_eq!(reopened.read(|s| s.tasks[&1].status), Status::Done);
         assert!(store.update(99, "@a:x", vec![], now()).await.is_err());
     }
 

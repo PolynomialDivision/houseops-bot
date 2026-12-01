@@ -111,12 +111,13 @@ struct Posted<'a>(&'a House);
 
 impl Ledger for Posted<'_> {
     async fn is_done(&self, entry: &str, slot: &Slot) -> anyhow::Result<bool> {
-        let state = self.0.store().read().await;
-        let last = if entry == CHECK_IN {
-            state.last_digest
-        } else {
-            state.last_weekly
-        };
+        let last = self.0.store().read(|state| {
+            if entry == CHECK_IN {
+                state.last_digest
+            } else {
+                state.last_weekly
+            }
+        });
         Ok(last == Some(slot.local.date()))
     }
 
@@ -135,17 +136,16 @@ impl Ledger for Posted<'_> {
 const NOT_POSTED: Outcome = Outcome::RetryIn(Duration::ZERO);
 
 async fn daily(house: &House, today: NaiveDate, stale_days: u32) -> Outcome {
-    let (text, ids, names) = {
-        let state = house.store().read().await;
-        let digest = render::digest(&state, today, stale_days);
+    let (text, ids, names) = house.store().read(|state| {
+        let digest = render::digest(state, today, stale_days);
         let names: std::collections::HashMap<String, String> =
             state.members.clone().into_iter().collect();
         (
-            (!digest.is_empty()).then(|| render::digest_message(&digest, &state, today)),
+            (!digest.is_empty()).then(|| render::digest_message(&digest, state, today)),
             digest.ids(),
             names,
         )
-    };
+    });
     // Recorded before posting: a failed post is not retried into a spam loop.
     house.store().mark_reminded(&ids, today).await;
     let Some(text) = text else {
@@ -173,12 +173,11 @@ async fn weekly(house: &House, today: NaiveDate) -> Outcome {
     let since = house
         .zone()
         .at((today - TimeDelta::days(7)).and_time(NaiveTime::MIN));
-    let (text, names) = {
-        let state = house.store().read().await;
+    let (text, names) = house.store().read(|state| {
         let names: std::collections::HashMap<String, String> =
             state.members.clone().into_iter().collect();
-        (render::weekly_message(&state, since), names)
-    };
+        (render::weekly_message(state, since), names)
+    });
     house.store().mark_weekly(today).await;
     let Some(text) = text else {
         return Outcome::Skipped;
