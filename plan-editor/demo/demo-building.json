@@ -1,0 +1,2282 @@
+{
+  "schema": "house-plan/1",
+  "building": {
+    "id": "ahornhof-demo",
+    "name": "Ahornhof (fictional demo)",
+    "variant": "current",
+    "note": "Invented building for developing and testing the plan editor."
+  },
+  "sections": [
+    {
+      "id": "a",
+      "name": "Front house"
+    },
+    {
+      "id": "b",
+      "name": "Rear building"
+    }
+  ],
+  "floors": [
+    {
+      "id": "c",
+      "name": "Cellar",
+      "level": -1,
+      "status": "draft",
+      "note": "",
+      "underlays": [],
+      "vertices": {
+        "v001": [
+          0,
+          0
+        ],
+        "v002": [
+          5,
+          0
+        ],
+        "v003": [
+          12,
+          0
+        ],
+        "v004": [
+          0,
+          4
+        ],
+        "v005": [
+          3,
+          4
+        ],
+        "v006": [
+          5,
+          4
+        ],
+        "v007": [
+          9,
+          4
+        ],
+        "v008": [
+          12,
+          4
+        ],
+        "v009": [
+          3,
+          6
+        ],
+        "v010": [
+          5,
+          6
+        ],
+        "v011": [
+          7,
+          6
+        ],
+        "v012": [
+          9,
+          6
+        ],
+        "v013": [
+          7,
+          8
+        ],
+        "v014": [
+          9,
+          8
+        ],
+        "v015": [
+          0,
+          10
+        ],
+        "v017": [
+          5,
+          10
+        ],
+        "v018": [
+          7,
+          10
+        ],
+        "v020": [
+          12,
+          10
+        ],
+        "v031": [
+          5,
+          8
+        ],
+        "v032": [
+          0,
+          8
+        ]
+      },
+      "rooms": [
+        {
+          "id": "c-a01",
+          "stack": "a01",
+          "section": "a",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v010",
+            "v011",
+            "v013",
+            "v018",
+            "v017",
+            "v031"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "c-a02",
+          "stack": "a02",
+          "section": "a",
+          "name": "Corridor",
+          "kind": "hall",
+          "outline": [
+            "v005",
+            "v006",
+            "v007",
+            "v012",
+            "v011",
+            "v010",
+            "v009"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "c-a03",
+          "stack": "a03",
+          "section": "a",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v001",
+            "v002",
+            "v006",
+            "v005",
+            "v004"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "unknown",
+          "source": "historic",
+          "note": "Only the street wall is visible on the old drawing."
+        },
+        {
+          "id": "c-a04",
+          "stack": "a04",
+          "section": "a",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v002",
+            "v003",
+            "v008",
+            "v007",
+            "v006"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "c-a05",
+          "stack": "a05",
+          "section": "a",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v004",
+            "v005",
+            "v009",
+            "v010",
+            "v031",
+            "v032"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "c-a06",
+          "stack": "a06",
+          "section": "a",
+          "name": "",
+          "kind": "shaft",
+          "outline": [
+            "v011",
+            "v012",
+            "v014",
+            "v013"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "unknown",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "c-a07",
+          "stack": "a07",
+          "section": "a",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v007",
+            "v008",
+            "v020",
+            "v018",
+            "v013",
+            "v014",
+            "v012"
+          ],
+          "private": false,
+          "state": "disputed",
+          "confidence": "probable",
+          "source": "historic",
+          "note": "Possibly filled in."
+        },
+        {
+          "id": "c-a08",
+          "stack": "a08",
+          "section": "a",
+          "name": "Coal cellar",
+          "kind": "storage",
+          "outline": [
+            "v032",
+            "v031",
+            "v017",
+            "v015"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        }
+      ],
+      "edges": {
+        "v004|v005": {
+          "type": "bearing",
+          "confidence": "unknown"
+        },
+        "v005|v006": {
+          "type": "bearing",
+          "confidence": "unknown"
+        },
+        "v006|v007": {
+          "type": "bearing",
+          "confidence": "unknown"
+        },
+        "v007|v008": {
+          "type": "bearing",
+          "confidence": "unknown"
+        },
+        "v010|v031": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v011|v013": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v013|v018": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v017|v031": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v031|v032": {
+          "type": "partition",
+          "confidence": "unknown"
+        }
+      },
+      "openings": [
+        {
+          "id": "c-o01",
+          "type": "door",
+          "at": [
+            4,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "c-o02",
+          "type": "door",
+          "at": [
+            7.5,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "c-o03",
+          "type": "door",
+          "at": [
+            6,
+            6
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "c-o04",
+          "type": "door",
+          "at": [
+            9,
+            5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "c-o05",
+          "type": "door",
+          "at": [
+            3,
+            5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "c-o06",
+          "type": "window",
+          "at": [
+            1.5,
+            0
+          ],
+          "width": 0.8,
+          "confidence": "unknown",
+          "note": ""
+        },
+        {
+          "id": "c-o07",
+          "type": "door",
+          "at": [
+            2.5,
+            8
+          ],
+          "width": 0.8,
+          "confidence": "unknown",
+          "note": ""
+        }
+      ]
+    },
+    {
+      "id": "0",
+      "name": "Ground floor",
+      "level": 0,
+      "status": "reviewed",
+      "note": "Shop front checked on site.",
+      "underlays": [],
+      "vertices": {
+        "v001": [
+          0,
+          0
+        ],
+        "v002": [
+          5,
+          0
+        ],
+        "v003": [
+          12,
+          0
+        ],
+        "v004": [
+          0,
+          4
+        ],
+        "v005": [
+          3,
+          4
+        ],
+        "v006": [
+          5,
+          4
+        ],
+        "v007": [
+          9,
+          4
+        ],
+        "v008": [
+          12,
+          4
+        ],
+        "v009": [
+          3,
+          6
+        ],
+        "v010": [
+          5,
+          6
+        ],
+        "v011": [
+          7,
+          6
+        ],
+        "v012": [
+          9,
+          6
+        ],
+        "v013": [
+          7,
+          8
+        ],
+        "v014": [
+          9,
+          8
+        ],
+        "v015": [
+          0,
+          10
+        ],
+        "v016": [
+          3,
+          10
+        ],
+        "v017": [
+          5,
+          10
+        ],
+        "v018": [
+          7,
+          10
+        ],
+        "v019": [
+          9,
+          10
+        ],
+        "v020": [
+          12,
+          10
+        ],
+        "v021": [
+          3,
+          13
+        ],
+        "v022": [
+          5,
+          13
+        ],
+        "v023": [
+          7,
+          13
+        ],
+        "v024": [
+          9,
+          13
+        ],
+        "v025": [
+          3,
+          16
+        ],
+        "v026": [
+          5,
+          16
+        ],
+        "v027": [
+          7,
+          16
+        ],
+        "v028": [
+          9,
+          16
+        ],
+        "v029": [
+          11,
+          13
+        ],
+        "v030": [
+          11,
+          16
+        ]
+      },
+      "rooms": [
+        {
+          "id": "0-a01",
+          "stack": "a01",
+          "section": "a",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v010",
+            "v011",
+            "v013",
+            "v018",
+            "v017"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "survey",
+          "note": ""
+        },
+        {
+          "id": "0-a02",
+          "stack": "a02",
+          "section": "a",
+          "name": "Entrance hall",
+          "kind": "hall",
+          "outline": [
+            "v005",
+            "v006",
+            "v007",
+            "v012",
+            "v011",
+            "v010",
+            "v009"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "survey",
+          "note": ""
+        },
+        {
+          "id": "0-a03",
+          "stack": "a03",
+          "section": "a",
+          "name": "Shop",
+          "kind": "shop",
+          "outline": [
+            "v001",
+            "v002",
+            "v003",
+            "v008",
+            "v007",
+            "v006",
+            "v005",
+            "v004"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "survey",
+          "note": ""
+        },
+        {
+          "id": "0-a05",
+          "stack": "a05",
+          "section": "a",
+          "name": "Workshop",
+          "kind": "room",
+          "outline": [
+            "v004",
+            "v005",
+            "v009",
+            "v010",
+            "v017",
+            "v016",
+            "v015"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-a06",
+          "stack": "a06",
+          "section": "a",
+          "name": "WC",
+          "kind": "bath",
+          "outline": [
+            "v011",
+            "v012",
+            "v014",
+            "v013"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-a07",
+          "stack": "a07",
+          "section": "a",
+          "name": "Back room",
+          "kind": "storage",
+          "outline": [
+            "v007",
+            "v008",
+            "v020",
+            "v019",
+            "v018",
+            "v013",
+            "v014",
+            "v012"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b01",
+          "stack": "b01",
+          "section": "b",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v021",
+            "v022",
+            "v026",
+            "v025"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b02",
+          "stack": "b02",
+          "section": "b",
+          "name": "Through passage",
+          "kind": "passage",
+          "outline": [
+            "v017",
+            "v018",
+            "v023",
+            "v027",
+            "v026",
+            "v022"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b03",
+          "stack": "b03",
+          "section": "b",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v016",
+            "v017",
+            "v022",
+            "v021"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b04",
+          "stack": "b04",
+          "section": "b",
+          "name": "",
+          "kind": "storage",
+          "outline": [
+            "v018",
+            "v019",
+            "v024",
+            "v023"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b05",
+          "stack": "b05",
+          "section": "b",
+          "name": "Studio",
+          "kind": "room",
+          "outline": [
+            "v023",
+            "v024",
+            "v028",
+            "v027"
+          ],
+          "private": true,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "0-b06",
+          "stack": "b06",
+          "section": "b",
+          "name": "Shed",
+          "kind": "outdoor",
+          "outline": [
+            "v024",
+            "v029",
+            "v030",
+            "v028"
+          ],
+          "private": false,
+          "state": "removed",
+          "confidence": "probable",
+          "source": "historic",
+          "note": "Demolished; foundations still visible."
+        }
+      ],
+      "edges": {
+        "v004|v005": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v005|v006": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v005|v009": {
+          "type": "open"
+        },
+        "v006|v007": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v007|v008": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v010|v017": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v011|v013": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v013|v018": {
+          "type": "bearing",
+          "confidence": "probable"
+        }
+      },
+      "openings": [
+        {
+          "id": "0-o01",
+          "type": "door",
+          "at": [
+            2,
+            0
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o02",
+          "type": "window",
+          "at": [
+            4,
+            0
+          ],
+          "width": 1.6,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o03",
+          "type": "window",
+          "at": [
+            7,
+            0
+          ],
+          "width": 1.6,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o04",
+          "type": "door",
+          "at": [
+            10,
+            0
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o05",
+          "type": "door",
+          "at": [
+            4,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o06",
+          "type": "passage",
+          "at": [
+            6,
+            6
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o07",
+          "type": "door",
+          "at": [
+            8,
+            6
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o08",
+          "type": "door",
+          "at": [
+            9,
+            5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o09",
+          "type": "window",
+          "at": [
+            12,
+            6
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o10",
+          "type": "window",
+          "at": [
+            12,
+            8.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o11",
+          "type": "window",
+          "at": [
+            0,
+            7
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o12",
+          "type": "passage",
+          "at": [
+            6,
+            10
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o13",
+          "type": "door",
+          "at": [
+            5,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o14",
+          "type": "door",
+          "at": [
+            7,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o15",
+          "type": "door",
+          "at": [
+            7,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o16",
+          "type": "door",
+          "at": [
+            5,
+            14.5
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o17",
+          "type": "door",
+          "at": [
+            6,
+            16
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "0-o18",
+          "type": "door",
+          "at": [
+            9,
+            14.5
+          ],
+          "width": 0.9,
+          "confidence": "unknown",
+          "note": "Led into the shed."
+        }
+      ]
+    },
+    {
+      "id": "1",
+      "name": "1st floor",
+      "level": 1,
+      "status": "reviewed",
+      "note": "",
+      "underlays": [
+        {
+          "id": "sketch",
+          "image": "underlays/first-floor-sketch.svg",
+          "size": [
+            1400,
+            1900
+          ],
+          "transform": [
+            0.01,
+            0,
+            0,
+            0.01,
+            -1,
+            -1
+          ],
+          "opacity": 0.5
+        }
+      ],
+      "vertices": {
+        "v001": [
+          0,
+          0
+        ],
+        "v002": [
+          5,
+          0
+        ],
+        "v003": [
+          12,
+          0
+        ],
+        "v004": [
+          0,
+          4
+        ],
+        "v005": [
+          3,
+          4
+        ],
+        "v006": [
+          5,
+          4
+        ],
+        "v007": [
+          9,
+          4
+        ],
+        "v008": [
+          12,
+          4
+        ],
+        "v009": [
+          3,
+          6
+        ],
+        "v010": [
+          5,
+          6
+        ],
+        "v011": [
+          7,
+          6
+        ],
+        "v012": [
+          9,
+          6
+        ],
+        "v013": [
+          7,
+          8
+        ],
+        "v014": [
+          9,
+          8
+        ],
+        "v015": [
+          0,
+          10
+        ],
+        "v016": [
+          3,
+          10
+        ],
+        "v017": [
+          5,
+          10
+        ],
+        "v018": [
+          7,
+          10
+        ],
+        "v019": [
+          9,
+          10
+        ],
+        "v020": [
+          12,
+          10
+        ],
+        "v021": [
+          3,
+          13
+        ],
+        "v022": [
+          5,
+          13
+        ],
+        "v023": [
+          7,
+          13
+        ],
+        "v024": [
+          9,
+          13
+        ],
+        "v025": [
+          3,
+          16
+        ],
+        "v026": [
+          5,
+          16
+        ],
+        "v027": [
+          7,
+          16
+        ],
+        "v028": [
+          9,
+          16
+        ]
+      },
+      "rooms": [
+        {
+          "id": "1-a01",
+          "stack": "a01",
+          "section": "a",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v010",
+            "v011",
+            "v013",
+            "v018",
+            "v017"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-a02",
+          "stack": "a02",
+          "section": "a",
+          "name": "Hall",
+          "kind": "hall",
+          "outline": [
+            "v005",
+            "v006",
+            "v007",
+            "v012",
+            "v011",
+            "v010",
+            "v009"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-a03",
+          "stack": "a03",
+          "section": "a",
+          "name": "Living room",
+          "kind": "room",
+          "outline": [
+            "v001",
+            "v002",
+            "v006",
+            "v005",
+            "v004"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-a04",
+          "stack": "a04",
+          "section": "a",
+          "name": "Bedroom",
+          "kind": "room",
+          "outline": [
+            "v002",
+            "v003",
+            "v008",
+            "v007",
+            "v006"
+          ],
+          "private": true,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-a05",
+          "stack": "a05",
+          "section": "a",
+          "name": "Kitchen",
+          "kind": "kitchen",
+          "outline": [
+            "v004",
+            "v005",
+            "v009",
+            "v010",
+            "v017",
+            "v016",
+            "v015"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-a06",
+          "stack": "a06",
+          "section": "a",
+          "name": "Bath",
+          "kind": "bath",
+          "outline": [
+            "v011",
+            "v012",
+            "v014",
+            "v013"
+          ],
+          "private": false,
+          "state": "disputed",
+          "confidence": "probable",
+          "source": "historic",
+          "note": "Neighbours say the bath was added later."
+        },
+        {
+          "id": "1-a07",
+          "stack": "a07",
+          "section": "a",
+          "name": "Room",
+          "kind": "room",
+          "outline": [
+            "v007",
+            "v008",
+            "v020",
+            "v019",
+            "v018",
+            "v013",
+            "v014",
+            "v012"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-b01",
+          "stack": "b01",
+          "section": "b",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v021",
+            "v022",
+            "v026",
+            "v025"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-b02",
+          "stack": "b02",
+          "section": "b",
+          "name": "Rear hall",
+          "kind": "hall",
+          "outline": [
+            "v017",
+            "v018",
+            "v023",
+            "v027",
+            "v026",
+            "v022"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-b03",
+          "stack": "b03",
+          "section": "b",
+          "name": "Small room",
+          "kind": "room",
+          "outline": [
+            "v016",
+            "v017",
+            "v022",
+            "v021"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-b04",
+          "stack": "b04",
+          "section": "b",
+          "name": "",
+          "kind": "room",
+          "outline": [
+            "v018",
+            "v019",
+            "v024",
+            "v023"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "unknown",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "1-b05",
+          "stack": "b05",
+          "section": "b",
+          "name": "Bath",
+          "kind": "bath",
+          "outline": [
+            "v023",
+            "v024",
+            "v028",
+            "v027"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        }
+      ],
+      "edges": {
+        "v004|v005": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v005|v006": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v005|v009": {
+          "type": "open"
+        },
+        "v006|v007": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v007|v008": {
+          "type": "bearing",
+          "confidence": "confirmed"
+        },
+        "v010|v017": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v011|v013": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v013|v018": {
+          "type": "bearing",
+          "confidence": "probable"
+        }
+      },
+      "openings": [
+        {
+          "id": "1-o01",
+          "type": "door",
+          "at": [
+            4,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o02",
+          "type": "door",
+          "at": [
+            7.5,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o03",
+          "type": "door",
+          "at": [
+            8,
+            6
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o04",
+          "type": "door",
+          "at": [
+            9,
+            5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o05",
+          "type": "passage",
+          "at": [
+            6,
+            6
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o06",
+          "type": "window",
+          "at": [
+            1.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o07",
+          "type": "window",
+          "at": [
+            3.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o08",
+          "type": "window",
+          "at": [
+            7,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o09",
+          "type": "window",
+          "at": [
+            10,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o10",
+          "type": "window",
+          "at": [
+            12,
+            6
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o11",
+          "type": "window",
+          "at": [
+            12,
+            8.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o12",
+          "type": "window",
+          "at": [
+            0,
+            7
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o13",
+          "type": "passage",
+          "at": [
+            6,
+            10
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o14",
+          "type": "door",
+          "at": [
+            5,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o15",
+          "type": "door",
+          "at": [
+            7,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o16",
+          "type": "door",
+          "at": [
+            7,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o17",
+          "type": "door",
+          "at": [
+            5,
+            14.5
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o18",
+          "type": "window",
+          "at": [
+            3,
+            11.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o19",
+          "type": "window",
+          "at": [
+            9,
+            11.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o20",
+          "type": "window",
+          "at": [
+            9,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "1-o21",
+          "type": "window",
+          "at": [
+            3,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        }
+      ]
+    },
+    {
+      "id": "2",
+      "name": "2nd floor",
+      "level": 2,
+      "status": "draft",
+      "note": "Rear part not yet checked.",
+      "underlays": [],
+      "vertices": {
+        "v001": [
+          0,
+          0
+        ],
+        "v002": [
+          5,
+          0
+        ],
+        "v003": [
+          12,
+          0
+        ],
+        "v004": [
+          0,
+          4
+        ],
+        "v005": [
+          3,
+          4
+        ],
+        "v006": [
+          5,
+          4
+        ],
+        "v007": [
+          9,
+          4
+        ],
+        "v008": [
+          12,
+          4
+        ],
+        "v009": [
+          3,
+          6
+        ],
+        "v010": [
+          5,
+          6
+        ],
+        "v011": [
+          7,
+          6
+        ],
+        "v012": [
+          9,
+          6
+        ],
+        "v013": [
+          7,
+          8
+        ],
+        "v014": [
+          9,
+          8
+        ],
+        "v015": [
+          0,
+          10
+        ],
+        "v016": [
+          3,
+          10
+        ],
+        "v017": [
+          5,
+          10
+        ],
+        "v018": [
+          7,
+          10
+        ],
+        "v019": [
+          9,
+          10
+        ],
+        "v020": [
+          12,
+          10
+        ],
+        "v021": [
+          3,
+          13
+        ],
+        "v022": [
+          5,
+          13
+        ],
+        "v023": [
+          7,
+          13
+        ],
+        "v024": [
+          9,
+          13
+        ],
+        "v025": [
+          3,
+          16
+        ],
+        "v026": [
+          5,
+          16
+        ],
+        "v027": [
+          7,
+          16
+        ],
+        "v028": [
+          9,
+          16
+        ],
+        "v033": [
+          12,
+          8
+        ]
+      },
+      "rooms": [
+        {
+          "id": "2-a01",
+          "stack": "a01",
+          "section": "a",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v010",
+            "v011",
+            "v013",
+            "v018",
+            "v017"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a02",
+          "stack": "a02",
+          "section": "a",
+          "name": "Hall",
+          "kind": "hall",
+          "outline": [
+            "v005",
+            "v006",
+            "v007",
+            "v012",
+            "v011",
+            "v010",
+            "v009"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a03",
+          "stack": "a03",
+          "section": "a",
+          "name": "Living room",
+          "kind": "room",
+          "outline": [
+            "v001",
+            "v002",
+            "v006",
+            "v005",
+            "v004"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a04",
+          "stack": "a04",
+          "section": "a",
+          "name": "Bedroom",
+          "kind": "room",
+          "outline": [
+            "v002",
+            "v003",
+            "v008",
+            "v007",
+            "v006"
+          ],
+          "private": true,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a05",
+          "stack": "a05",
+          "section": "a",
+          "name": "Kitchen",
+          "kind": "kitchen",
+          "outline": [
+            "v004",
+            "v005",
+            "v009",
+            "v010",
+            "v017",
+            "v016",
+            "v015"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a06",
+          "stack": "a06",
+          "section": "a",
+          "name": "Bath",
+          "kind": "bath",
+          "outline": [
+            "v011",
+            "v012",
+            "v014",
+            "v013"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "unknown",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a07",
+          "stack": "a07",
+          "section": "a",
+          "name": "Room",
+          "kind": "room",
+          "outline": [
+            "v007",
+            "v008",
+            "v033",
+            "v014",
+            "v012"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-a09",
+          "stack": "a09",
+          "section": "a",
+          "name": "Box room",
+          "kind": "room",
+          "outline": [
+            "v033",
+            "v020",
+            "v019",
+            "v018",
+            "v013",
+            "v014"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "user",
+          "note": ""
+        },
+        {
+          "id": "2-b01",
+          "stack": "b01",
+          "section": "b",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v021",
+            "v022",
+            "v026",
+            "v025"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-b02",
+          "stack": "b02",
+          "section": "b",
+          "name": "Rear hall",
+          "kind": "hall",
+          "outline": [
+            "v017",
+            "v018",
+            "v023",
+            "v027",
+            "v026",
+            "v022"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-b03",
+          "stack": "b03",
+          "section": "b",
+          "name": "Small room",
+          "kind": "room",
+          "outline": [
+            "v016",
+            "v017",
+            "v022",
+            "v021"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "2-b04",
+          "stack": "b04",
+          "section": "b",
+          "name": "Room",
+          "kind": "room",
+          "outline": [
+            "v018",
+            "v019",
+            "v024",
+            "v028",
+            "v027",
+            "v023"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "user",
+          "note": "Bath taken out and joined to this room (owner's account)."
+        }
+      ],
+      "edges": {
+        "v004|v005": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v005|v006": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v005|v009": {
+          "type": "open"
+        },
+        "v006|v007": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v007|v008": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v010|v017": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v011|v013": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v013|v018": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v014|v033": {
+          "type": "partition",
+          "confidence": "unknown"
+        }
+      },
+      "openings": [
+        {
+          "id": "2-o01",
+          "type": "door",
+          "at": [
+            4,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o02",
+          "type": "door",
+          "at": [
+            7.5,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o03",
+          "type": "door",
+          "at": [
+            8,
+            6
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o04",
+          "type": "door",
+          "at": [
+            9,
+            5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o05",
+          "type": "passage",
+          "at": [
+            6,
+            6
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o06",
+          "type": "window",
+          "at": [
+            1.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o07",
+          "type": "window",
+          "at": [
+            3.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o08",
+          "type": "window",
+          "at": [
+            7,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o09",
+          "type": "window",
+          "at": [
+            10,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o10",
+          "type": "window",
+          "at": [
+            12,
+            6
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o11",
+          "type": "window",
+          "at": [
+            0,
+            7
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o12",
+          "type": "passage",
+          "at": [
+            6,
+            10
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o13",
+          "type": "door",
+          "at": [
+            5,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o14",
+          "type": "door",
+          "at": [
+            7,
+            11.5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o15",
+          "type": "door",
+          "at": [
+            7,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o16",
+          "type": "door",
+          "at": [
+            5,
+            14.5
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o17",
+          "type": "window",
+          "at": [
+            3,
+            11.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o18",
+          "type": "window",
+          "at": [
+            9,
+            11.5
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o19",
+          "type": "window",
+          "at": [
+            9,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o20",
+          "type": "window",
+          "at": [
+            3,
+            14.5
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o21",
+          "type": "window",
+          "at": [
+            12,
+            9
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "2-o22",
+          "type": "door",
+          "at": [
+            8,
+            8
+          ],
+          "width": 0.8,
+          "confidence": "unknown",
+          "note": ""
+        }
+      ]
+    }
+  ],
+  "retired": [
+    "0-a04",
+    "2-b05"
+  ],
+  "history": [
+    {
+      "at": "2026-12-01T09:00:00Z",
+      "op": "import",
+      "floors": [
+        "c",
+        "0",
+        "1",
+        "2"
+      ],
+      "args": {},
+      "note": "Fictional demo building, typed in by hand."
+    }
+  ]
+}

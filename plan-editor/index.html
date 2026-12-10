@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Plan editor</title>
+<link rel="stylesheet" href="plan-editor.css">
+</head>
+<body>
+<header id="topbar">
+  <div class="brand" id="building-name" data-i18n="app.title">Plan editor</div>
+  <div class="group">
+    <button id="btn-open" type="button" data-i18n="open"></button>
+    <input id="file-input" type="file" accept=".json,application/json,image/*" multiple hidden>
+    <button id="btn-save" type="button" data-i18n="save"></button>
+    <button id="btn-export" type="button" data-i18n="exportSvg"></button>
+  </div>
+  <div class="group">
+    <button id="btn-undo" type="button" class="icon" data-i18n-title="undo">&#x21B6;</button>
+    <button id="btn-redo" type="button" class="icon" data-i18n-title="redo">&#x21B7;</button>
+  </div>
+  <div class="group tools" id="tools">
+    <button type="button" data-tool="select" data-i18n="tool.select"></button>
+    <button type="button" data-tool="draw" data-i18n="tool.draw" class="desktop"></button>
+    <button type="button" data-tool="split" data-i18n="tool.split" class="desktop"></button>
+    <button type="button" data-tool="door" data-i18n="tool.door" class="desktop"></button>
+    <button type="button" data-tool="window" data-i18n="tool.window" class="desktop"></button>
+    <button type="button" data-tool="passage" data-i18n="tool.passage" class="desktop"></button>
+  </div>
+  <div class="group view">
+    <label class="check"><input type="checkbox" id="chk-removed"> <span data-i18n="view.removed"></span></label>
+    <label class="check"><input type="checkbox" id="chk-underlay" checked> <span data-i18n="view.underlay"></span></label>
+    <input type="range" id="rng-underlay" min="0" max="1" step="0.05" value="1" data-i18n-title="view.underlayOpacity">
+    <button id="btn-fit" type="button" data-i18n="view.fit"></button>
+    <button id="btn-theme" type="button"></button>
+    <select id="sel-lang" aria-label="Language"><option value="de">Deutsch</option><option value="en">English</option></select>
+  </div>
+</header>
+<nav id="floor-tabs"></nav>
+<main id="main">
+  <section id="stage">
+    <div id="canvas"></div>
+    <div id="empty" hidden>
+      <h2 data-i18n="empty.title"></h2>
+      <p data-i18n="empty.text"></p>
+      <button id="btn-open2" type="button" class="primary" data-i18n="open"></button>
+    </div>
+    <div id="hint"></div>
+  </section>
+  <aside id="panel">
+    <div class="tabs" role="tablist">
+      <button type="button" data-tab="props" class="active" data-i18n="panel.props"></button>
+      <button type="button" data-tab="checks"><span data-i18n="panel.checks"></span> <span id="checks-count" class="badge"></span></button>
+      <button type="button" data-tab="history" data-i18n="panel.history"></button>
+    </div>
+    <div id="panel-props" class="tabpane"></div>
+    <div id="panel-checks" class="tabpane" hidden></div>
+    <div id="panel-history" class="tabpane" hidden></div>
+  </aside>
+</main>
+<footer id="statusbar">
+  <input id="change-note" type="text" data-i18n-ph="note.placeholder">
+  <button id="btn-apply" type="button" hidden></button>
+  <span id="status" role="status" aria-live="polite"></span>
+</footer>
+<dialog id="dialog"><form method="dialog" id="dialog-form"></form></dialog>
+<div id="drop-overlay" hidden><span data-i18n="drop"></span></div>
+<section id="selftest" hidden></section>
+<script src="plan-core.js"></script>
+<script src="plan-editor.js"></script>
+<script src="selftest.js"></script>
+</body>
+</html>
