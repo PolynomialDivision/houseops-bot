@@ -104,6 +104,11 @@ snapped to the nearest edge of the floor when drawn. An opening further than
 0.4 m from any edge is an error the editor reports. An opening does not follow
 its wall when the wall is moved; it has to be moved along by hand.
 
+`into` (optional, doors): the ID of the room the leaf swings into, or `outside`.
+Without it a door is drawn swinging into the room rather than the hall or
+staircase, and inwards on an outer wall. An ID that is no room of the floor is
+an error.
+
 ## History
 
 Every change the editor makes appends one entry: time, operation, the floors it

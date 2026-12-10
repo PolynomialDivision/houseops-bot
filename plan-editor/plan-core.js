@@ -1137,7 +1137,7 @@
     underlay: ['id', 'image', 'size', 'transform', 'opacity'],
     room: ['id', 'stack', 'section', 'number', 'name', 'kind', 'outline', 'private', 'state', 'confidence', 'source', 'note'],
     edge: ['type', 'confidence'],
-    opening: ['id', 'type', 'at', 'width', 'confidence', 'note'],
+    opening: ['id', 'type', 'at', 'width', 'into', 'confidence', 'note'],
     history: ['at', 'op', 'floors', 'args', 'note']
   };
   const CHILD = {
@@ -1400,6 +1400,12 @@
         let sg = 1;
         if (!plus && minus) sg = -1;
         else if (plus && minus && circ(plus) && !circ(minus)) sg = -1;
+        // an explicit `into` (a room ID or 'outside') decides the side the leaf swings to
+        if (typeof o.into === 'string' && o.into) {
+          const is = (rm) => (o.into === 'outside' ? !rm : !!rm && rm.r.id === o.into);
+          if (is(plus) && !is(minus)) sg = 1;
+          else if (is(minus) && !is(plus)) sg = -1;
+        }
         line(-h, sg * t / 2, -h, sg * (t / 2 + w));
         s.push('<path class="hp-sym" d="M ' + n4(-h) + ' ' + n4(sg * (t / 2 + w)) + ' A ' + n4(w) + ' ' + n4(w) + ' 0 0 ' + (sg > 0 ? 0 : 1) + ' ' + n4(h) + ' ' + n4(sg * t / 2) + '"/>');
       } else if (type === 'window') {
