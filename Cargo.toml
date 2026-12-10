@@ -12,18 +12,22 @@ anyhow       = "1"
 axum         = { version = "0.7", features = ["multipart"] }
 chrono       = { version = "0.4", features = ["serde"] }
 hex          = "0.4"
-mime         = "0.3"
-mxbot-common = { git = "https://github.com/PolynomialDivision/mxbot-common", features = ["schedule"] }
+# web: the forward-auth identity of the website; directory: who is who (optional `[directory]`);
+# sqlite: the cards' and messages' outbox in the bot's database.
+mxbot-common = { git = "https://github.com/PolynomialDivision/mxbot-common", features = ["directory", "schedule", "sqlite", "web"] }
+# The building model (`[building] model`), read at the start: never compiled in.
+house-plan   = { git = "https://github.com/PolynomialDivision/mxbot-common" }
+# Printable QR codes of the rooms and devices (drawn as SVG here, no image crates).
+qrcode       = { version = "0.14", default-features = false }
 rand         = "0.8"
 serde        = { version = "1", features = ["derive"] }
 serde_json   = "1"
-sha2         = "0.10"
 tokio        = { version = "1", features = ["full"] }
 tracing      = "0.1"
 
 [dev-dependencies]
 # The mock homeserver (mxbot_common::testing) for what the bot receives.
-mxbot-common   = { git = "https://github.com/PolynomialDivision/mxbot-common", features = ["testing"] }
+mxbot-common   = { git = "https://github.com/PolynomialDivision/mxbot-common", features = ["directory", "schedule", "sqlite", "testing", "web"] }
 http-body-util = "0.1"
 tempfile       = "3"
 toml           = "0.8"

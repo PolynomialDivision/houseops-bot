@@ -1,31 +1,69 @@
 mod config;
+mod domain;
 mod house;
 mod matrix;
-mod model;
 mod outgoing;
 mod parse;
+mod people;
+mod places;
+mod preview;
 mod reminders;
 mod render;
 mod store;
 mod web;
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result};
 use mxbot_common::{
+    directory::Directory,
     settings::Settings,
     supervise::{supervise, supervise_ticking},
     Bot,
 };
 use tracing::{info, warn};
 
-use crate::{config::Config, house::House, store::Store};
+use crate::{
+    config::Config,
+    house::{House, Parts},
+    people::People,
+    places::Places,
+};
 
 #[tokio::main]
 async fn main() -> Result<()> {
     mxbot_common::health::check_if_asked();
     mxbot_common::logging::init("houseops_bot");
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--web-preview") {
+        return preview::run(preview::args(&args[1..])?).await;
+    }
+
     let config: Config =
         mxbot_common::config::load_toml(&mxbot_common::config::config_path_from_args())?;
+    config.house.validate()?;
+    if let Some(web) = &config.web {
+        web.validate()?;
+    }
+    // the model first: a building that does not validate stops the start
+    let places = match &config.building {
+        Some(building) => Some(Arc::new(Places::load(&building.model)?)),
+        None => {
+            info!("No [building] model: places are words, no floor plans");
+            None
+        }
+    };
+    let proxy_secret = match &config.web {
+        Some(_) => Some(web::proxy_secret_from_env()?),
+        None => None,
+    };
+    let directory = config
+        .directory
+        .as_ref()
+        .map(Directory::new)
+        .transpose()
+        .context("[directory]")?;
     let store_path = mxbot_common::config::store_path_from_env();
 
     let settings = Settings::load(
@@ -41,21 +79,21 @@ async fn main() -> Result<()> {
         .start(&config.matrix, &config.security)
         .await?;
 
-    let store = Store::open(&store_path)
+    let db = store::open(&store_path.join("houseops.sqlite3"))
         .await
-        .context("Opening the task store")?;
-    let public_url = config
-        .web
-        .as_ref()
-        .map(|w| w.public_url.trim_end_matches('/').to_owned());
-    let house = House::new(
-        bot.clone(),
-        store,
-        config.house,
-        public_url,
+        .context("Opening the database")?;
+    let people = People::default();
+    let house = House::new(Parts {
+        bot: Some(bot.clone()),
+        db,
+        config: config.house,
+        public_url: config.web.as_ref().map(|w| w.public_url()),
         settings,
-        house::cards_outbox(&store_path.join("live-outbox.json"))?,
-    )
+        places,
+        people: people.clone(),
+        photos: store_path.join("photos"),
+        outbox_policy: None,
+    })
     .await?;
 
     matrix::inbound(&house).start().await?;
@@ -69,26 +107,52 @@ async fn main() -> Result<()> {
         );
     }
 
-    spawn_background(&house, config.web);
+    let website = match (config.web, proxy_secret) {
+        (Some(cfg), Some(secret)) => {
+            let server = bot.user_id.server_name().to_string();
+            Some((
+                web::Web::new(house.clone(), &cfg, secret, &server)?,
+                cfg.bind_addr,
+            ))
+        }
+        _ => {
+            info!("No [web] section, website disabled");
+            None
+        }
+    };
+    spawn_background(&house, website, directory.map(|d| (d, people)));
 
     bot.run().await
 }
 
-/// The web interface and the reminders, supervised: if either ends, fails or panics, the bot
-/// exits and the container is restarted, instead of running on without it.
-fn spawn_background(house: &House, web: Option<config::WebConfig>) {
-    if let Some(web) = web {
-        supervise("web interface", web::run(house.clone(), web.bind_addr));
-    } else {
-        info!("No [web] section, web interface disabled");
+/// The website, the reminders, the cards' and messages' outbox, the direct messages and the
+/// directory, supervised: if one ends, fails or panics, the bot exits and the container is
+/// restarted, instead of running on without it.
+fn spawn_background(
+    house: &House,
+    web: Option<(web::Web, String)>,
+    directory: Option<(Directory, People)>,
+) {
+    if let Some((web, bind)) = web {
+        supervise("website", async move { web::serve(web, &bind).await });
     }
     let house_now = house.clone();
     supervise_ticking("reminders", reminders::STALLED_AFTER, |alive| {
         reminders::run(house_now, alive)
     });
-    if let Some(cards) = house.live_cards() {
-        // card posts and edits that had to wait (the homeserver away): when it is back
-        supervise("card updates", cards.clone().run());
+    if let Some(cards) = house.cards() {
+        // card posts and edits, direct messages, also those that had to wait
+        supervise("cards and messages", cards.clone().run());
+        supervise("direct messages", house.clone().run_notices());
+    }
+    if let Some((directory, people)) = directory {
+        supervise_ticking(
+            "directory",
+            directory.config().refresh() * 3,
+            |alive| async move {
+                people::run(directory, people, alive).await;
+            },
+        );
     }
 }
 
@@ -102,21 +166,16 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_web_interface_and_the_reminders_are_supervised() {
+    async fn the_website_and_the_reminders_are_supervised() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).await.unwrap();
-        let config = toml::from_str("room_id = \"!room:example.org\"").unwrap();
-        let house = House::offline(store, config, None).await;
-        let web = config::WebConfig {
-            bind_addr: "127.0.0.1:0".to_owned(),
-            public_url: "https://house.example.org".to_owned(),
-        };
-        spawn_background(&house, Some(web));
+        let house = preview::house(None, dir.path()).await.unwrap();
+        let web = web::Web::preview(house.clone(), preview::visitor(false), "http://localhost");
+        spawn_background(&house, Some((web, "127.0.0.1:0".to_owned())), None);
         let tasks: Vec<String> = mxbot_common::supervise::snapshot()
             .into_iter()
             .map(|task| task.name)
             .collect();
-        for name in ["web interface", "reminders"] {
+        for name in ["website", "reminders"] {
             assert!(tasks.iter().any(|t| t == name), "{name} in {tasks:?}");
         }
     }

@@ -1,21 +1,73 @@
-//! Matrix messages: task cards, lists, reminders. Short lines for phones;
-//! names instead of pills wherever a mention would notify for no reason.
+//! Matrix messages: item cards, lists, the check-in and the summary. Short lines for phones;
+//! names instead of pills wherever a mention would notify for no reason. A private room is
+//! named neutrally here (its number and "Private room"): the house room is shared.
 
-use chrono::{NaiveDate, Utc};
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
 use mxbot_common::format::html_escape;
 
 use crate::{
     config::HouseConfig,
-    model::{Priority, State, Status, Task},
-    parse::ListFilter,
+    domain::{Device, DeviceId, DeviceState, Item, ItemId, Place, Plan, Priority, Status},
+    people::People,
+    places::Places,
 };
 
 /// Plain body and HTML of one message.
 pub type Message = (String, String);
 
-/// Lines in a `!tasks` list before it points to the web interface.
+/// Lines in a `!tasks` list before it points to the website.
 const LIST_LIMIT: usize = 15;
 const DESCRIPTION_PREVIEW: usize = 100;
+
+/// An item is mentioned in a check-in at most this often.
+pub const REMIND_EVERY_DAYS: i64 = 3;
+
+/// Who and what the texts name: people (the directory, else the house room), devices.
+#[derive(Clone, Default)]
+pub struct Names {
+    pub people: People,
+    /// Display names seen in the house room.
+    pub members: BTreeMap<String, String>,
+    pub devices: BTreeMap<DeviceId, String>,
+}
+
+impl Names {
+    pub fn person(&self, user: &str) -> String {
+        self.people.name_of(user, &self.members)
+    }
+
+    pub fn device(&self, id: DeviceId) -> String {
+        self.devices
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("device {id}"))
+    }
+
+    /// Matrix ID → name, for the pills of a message (`format::Text::names`).
+    pub fn pills(
+        &self,
+        users: impl IntoIterator<Item = String>,
+    ) -> std::collections::HashMap<String, String> {
+        users
+            .into_iter()
+            .map(|u| {
+                let name = self.person(&u);
+                (u, name)
+            })
+            .collect()
+    }
+}
+
+/// What a text needs besides the item.
+pub struct Ctx<'a> {
+    pub house: &'a HouseConfig,
+    pub places: Option<&'a Places>,
+    pub names: &'a Names,
+    pub public_url: Option<&'a str>,
+    pub today: NaiveDate,
+}
 
 fn truncate(s: &str, max: usize) -> String {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -30,33 +82,49 @@ pub fn short_date(d: NaiveDate) -> String {
     d.format("%a %-d %b").to_string()
 }
 
-pub fn task_url(public_url: Option<&str>, id: u32) -> Option<String> {
-    public_url.map(|u| format!("{}/#/task/{id}", u.trim_end_matches('/')))
+pub fn item_url(public_url: Option<&str>, id: ItemId) -> Option<String> {
+    public_url.map(|u| format!("{}/#/item/{id}", u.trim_end_matches('/')))
 }
 
-/// "🔥 Urgent · 🔧 Repair · 📍 Kitchen · 📅 Fri 2 Oct": only what is set.
-fn meta_parts(task: &Task, house: &HouseConfig, today: NaiveDate) -> Vec<String> {
+/// Where something is, in words: its place in the building (neutral for a private room unless
+/// `reveal`; "place unknown" for one the model no longer has), else the words it was given.
+pub fn place_label(place: &Place, places: Option<&Places>, reveal: bool) -> Option<String> {
+    match &place.place {
+        Some(id) => Some(
+            places
+                .and_then(|p| p.label(id, reveal))
+                .unwrap_or_else(|| "place unknown".to_owned()),
+        ),
+        None => place.place_text.clone(),
+    }
+}
+
+/// The kind's emoji and label, or the key of one no longer configured.
+pub fn kind_label(house: &HouseConfig, key: &str) -> String {
+    match house.kind(key) {
+        Some(k) => format!("{} {}", k.emoji, k.label),
+        None => format!("🏷️ {key}"),
+    }
+}
+
+/// "🔥 Urgent · 🔧 Repair · 📍 1.01 Kitchen · 📅 Fri 2 Oct": only what is set.
+fn meta_parts(item: &Item, ctx: &Ctx) -> Vec<String> {
     let mut parts = Vec::new();
-    if task.priority != Priority::Normal {
+    if item.priority != Priority::Normal {
         parts.push(format!(
             "{} {}",
-            task.priority.emoji(),
-            task.priority.label()
+            item.priority.emoji(),
+            item.priority.label()
         ));
     }
-    if let Some(cat) = task.category.as_deref() {
-        match house.category(cat) {
-            Some(c) => parts.push(format!("{} {}", c.emoji, c.label)),
-            None => parts.push(format!("🏷️ {cat}")),
-        }
+    parts.push(kind_label(ctx.house, &item.kind));
+    if let Some(place) = place_label(&item.place, ctx.places, false) {
+        parts.push(format!("📍 {place}"));
     }
-    if let Some(loc) = &task.location {
-        parts.push(format!("📍 {loc}"));
-    }
-    if let (Some(due), true) = (task.due, task.is_open()) {
-        if due < today {
+    if let (Some(due), true) = (item.due, item.is_open()) {
+        if due < ctx.today {
             parts.push(format!("⚠️ overdue since {}", short_date(due)));
-        } else if due == today {
+        } else if due == ctx.today {
             parts.push("📅 due today".to_owned());
         } else {
             parts.push(format!("📅 {}", short_date(due)));
@@ -65,180 +133,158 @@ fn meta_parts(task: &Task, house: &HouseConfig, today: NaiveDate) -> Vec<String>
     parts
 }
 
-/// The task card: the thread root in the house room, edited in place on
-/// every change.
-pub fn card(
-    task: &Task,
-    state: &State,
-    house: &HouseConfig,
-    public_url: Option<&str>,
-    today: NaiveDate,
-) -> Message {
+fn plural(n: u32, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Who has it: a person, else a working group, else nobody yet.
+fn who_line(item: &Item, names: &Names) -> String {
+    match (&item.assignee, &item.group) {
+        (Some(u), _) => format!("👤 {}", names.person(u)),
+        (None, Some(g)) => format!("👥 {g}"),
+        (None, None) => "🙋 Up for grabs".to_owned(),
+    }
+}
+
+/// The item's card: the thread root in the house room, edited in place on every change.
+pub fn card(item: &Item, ctx: &Ctx) -> Message {
     let mut plain = Vec::new();
     let mut html = Vec::new();
-    let head = format!("{} #{} {}", task.status.emoji(), task.id, task.title);
-    plain.push(head);
-    html.push(format!(
-        "{} <strong>#{} {}</strong>",
-        task.status.emoji(),
-        task.id,
-        html_escape(&task.title)
-    ));
+    let mut line = |p: String, h: String| {
+        plain.push(p);
+        html.push(h);
+    };
+    line(
+        format!("{} #{} {}", item.status.emoji(), item.id, item.title),
+        format!(
+            "{} <strong>#{} {}</strong>",
+            item.status.emoji(),
+            item.id,
+            html_escape(&item.title)
+        ),
+    );
 
-    if !task.is_open() {
-        let by = task.closed_by.as_deref().map(|u| state.name_of(u));
-        let when = task.closed_at.map(|t| short_date(t.date_naive()));
-        let line = match (task.status, by, when) {
+    if !item.is_open() {
+        let by = item.closed_by.as_deref().map(|u| ctx.names.person(u));
+        let when = item.closed_at.map(|t| short_date(t.date_naive()));
+        let text = match (item.status, by, when) {
             (Status::Done, Some(by), Some(when)) => format!("🙌 Done by {by} · {when}"),
-            (Status::Dropped, Some(by), Some(when)) => format!("🗑️ Dropped by {by} · {when}"),
+            (Status::Closed, Some(by), Some(when)) => format!("⚪ Closed by {by} · {when}"),
             (status, ..) => status.label().to_owned(),
         };
-        plain.push(line.clone());
-        html.push(format!("<em>{}</em>", html_escape(&line)));
+        line(text.clone(), format!("<em>{}</em>", html_escape(&text)));
         return (plain.join("\n"), html.join("<br>"));
     }
 
-    let meta = meta_parts(task, house, today);
-    if !meta.is_empty() {
-        let line = meta.join(" · ");
-        plain.push(line.clone());
-        html.push(html_escape(&line));
+    let meta = meta_parts(item, ctx).join(" · ");
+    line(meta.clone(), html_escape(&meta));
+    if let Some(device) = item.device_id {
+        let text = format!("⚙️ {}", ctx.names.device(device));
+        line(text.clone(), html_escape(&text));
+    }
+    let text = format!(
+        "{} · ✍️ by {}",
+        who_line(item, ctx.names),
+        ctx.names.person(&item.reporter)
+    );
+    line(text.clone(), html_escape(&text));
+    if !item.description.is_empty() {
+        let text = format!("📝 {}", truncate(&item.description, DESCRIPTION_PREVIEW));
+        line(text.clone(), html_escape(&text));
+    }
+    let mut counts = Vec::new();
+    if item.photos > 0 {
+        counts.push(format!("📎 {}", plural(item.photos, "photo", "photos")));
+    }
+    if item.comments > 0 {
+        counts.push(format!(
+            "💬 {}",
+            plural(item.comments, "comment", "comments")
+        ));
+    }
+    if !counts.is_empty() {
+        let text = counts.join(" · ");
+        line(text.clone(), html_escape(&text));
     }
 
-    let who = match &task.assignee {
-        Some(u) => format!("👤 {}", state.name_of(u)),
-        None => "🙋 Up for grabs".to_owned(),
-    };
-    let line = format!("{who} · ✍️ by {}", state.name_of(&task.created_by));
-    plain.push(line.clone());
-    html.push(html_escape(&line));
-
-    if task.status == Status::Waiting {
-        let line = match &task.waiting_on {
-            Some(r) => format!("⏸️ Waiting on {r}"),
-            None => "⏸️ Waiting".to_owned(),
-        };
-        plain.push(line.clone());
-        html.push(html_escape(&line));
-    }
-    if !task.description.is_empty() {
-        let line = format!("📝 {}", truncate(&task.description, DESCRIPTION_PREVIEW));
-        plain.push(line.clone());
-        html.push(html_escape(&line));
-    }
-    if !task.attachments.is_empty() {
-        let n = task.attachments.len();
-        let line = format!("📎 {n} photo{}", if n == 1 { "" } else { "s" });
-        plain.push(line.clone());
-        html.push(html_escape(&line));
-    }
-
-    let hint = if task.assignee.is_some() {
+    let hint = if item.assignee.is_some() {
         "✅ done · 💬 details in thread"
     } else {
         "✋ take it · ✅ done · 💬 details in thread"
     };
-    match task_url(public_url, task.id) {
-        Some(url) => {
-            plain.push(format!("{hint} · {url}"));
-            html.push(format!(
+    match item_url(ctx.public_url, item.id) {
+        Some(url) => line(
+            format!("{hint} · {url}"),
+            format!(
                 "<sub>{hint} · <a href=\"{}\">open</a></sub>",
                 html_escape(&url)
-            ));
-        }
-        None => {
-            plain.push(hint.to_owned());
-            html.push(format!("<sub>{hint}</sub>"));
-        }
+            ),
+        ),
+        None => line(hint.to_owned(), format!("<sub>{hint}</sub>")),
     }
     (plain.join("\n"), html.join("<br>"))
 }
 
-fn list_line(task: &Task, state: &State, house: &HouseConfig) -> String {
+/// The card of an item an admin deleted: nothing of what it said is left.
+pub fn deleted_card(id: ItemId, by: &str, names: &Names) -> Message {
+    let text = format!("🗑️ #{id} was removed by {}", names.person(by));
+    (text.clone(), format!("<em>{}</em>", html_escape(&text)))
+}
+
+fn list_line(item: &Item, ctx: &Ctx) -> String {
     let mut line = String::new();
-    let marker = match (task.status, task.priority) {
-        (Status::Waiting, _) => "⏸️",
-        (Status::Done | Status::Dropped, _) => task.status.emoji(),
-        (_, p) => p.emoji(),
+    let marker = if item.is_open() {
+        item.priority.emoji()
+    } else {
+        item.status.emoji()
     };
     if !marker.is_empty() {
         line.push_str(marker);
         line.push(' ');
     }
-    line.push_str(&format!("#{} {}", task.id, truncate(&task.title, 60)));
-    if let Some(c) = task.category.as_deref().and_then(|c| house.category(c)) {
-        line.push_str(&format!(" {}", c.emoji));
+    line.push_str(&format!("#{} {}", item.id, truncate(&item.title, 60)));
+    if let Some(k) = ctx.house.kind(&item.kind) {
+        line.push_str(&format!(" {}", k.emoji));
     }
-    if let Some(loc) = &task.location {
-        line.push_str(&format!(" · {loc}"));
+    if let Some(place) = place_label(&item.place, ctx.places, false) {
+        line.push_str(&format!(" · {place}"));
     }
-    match (&task.assignee, task.status) {
-        (_, Status::Waiting) => {
-            if let Some(r) = &task.waiting_on {
-                line.push_str(&format!(" · waiting on {r}"));
-            }
-        }
-        (Some(u), _) => line.push_str(&format!(" · {}", state.name_of(u))),
-        (None, _) if task.is_open() => line.push_str(" · up for grabs"),
+    match (&item.assignee, &item.group) {
+        (Some(u), _) => line.push_str(&format!(" · {}", ctx.names.person(u))),
+        (None, Some(g)) if item.is_open() => line.push_str(&format!(" · 👥 {g}")),
+        (None, None) if item.is_open() => line.push_str(" · up for grabs"),
         _ => {}
     }
     line
 }
 
-/// Open tasks worst first: urgent → high → normal → low, then waiting.
-fn sort_key(task: &Task) -> (bool, std::cmp::Reverse<Priority>, u32) {
-    (
-        task.status == Status::Waiting,
-        std::cmp::Reverse(task.priority),
-        task.id,
-    )
+/// Which list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListFilter {
+    Open,
+    Mine,
+    Done,
 }
 
-pub fn list(
-    state: &State,
-    house: &HouseConfig,
-    filter: ListFilter,
-    viewer: &str,
-    public_url: Option<&str>,
-) -> Message {
-    let mut tasks: Vec<&Task> = state
-        .tasks
-        .values()
-        .filter(|t| match filter {
-            ListFilter::Open => t.is_open(),
-            ListFilter::Mine => t.is_open() && t.assignee.as_deref() == Some(viewer),
-            ListFilter::Waiting => t.status == Status::Waiting,
-            ListFilter::Done => t.status == Status::Done,
-        })
-        .collect();
-    if filter == ListFilter::Done {
-        tasks.sort_by_key(|t| std::cmp::Reverse(t.closed_at));
-    } else {
-        tasks.sort_by_key(|t| sort_key(t));
-    }
+/// A list of `items` (already filtered and in order) under its title.
+pub fn list(items: &[Item], filter: ListFilter, ctx: &Ctx) -> Message {
     let title = match filter {
-        ListFilter::Open => "📋 Open tasks",
-        ListFilter::Mine => "📋 Your tasks",
-        ListFilter::Waiting => "⏸️ Waiting",
+        ListFilter::Open => "📋 Open",
+        ListFilter::Mine => "📋 Yours",
         ListFilter::Done => "✅ Recently done",
     };
-    if tasks.is_empty() {
+    if items.is_empty() {
         let text = match filter {
             ListFilter::Open => "📋 Nothing open. The house is in order! 🎉".to_owned(),
-            ListFilter::Mine => "📋 You have no open tasks.".to_owned(),
-            _ => format!("{title}: none yet."),
+            ListFilter::Mine => "📋 You have nothing open.".to_owned(),
+            ListFilter::Done => format!("{title}: none yet."),
         };
         return (text.clone(), html_escape(&text));
     }
-    let mut lines = vec![format!("{title} ({})", tasks.len())];
-    lines.extend(
-        tasks
-            .iter()
-            .take(LIST_LIMIT)
-            .map(|t| list_line(t, state, house)),
-    );
-    let hidden = tasks.len().saturating_sub(LIST_LIMIT);
-    let more = match (hidden, public_url) {
+    let mut lines = vec![format!("{title} ({})", items.len())];
+    lines.extend(items.iter().take(LIST_LIMIT).map(|t| list_line(t, ctx)));
+    let hidden = items.len().saturating_sub(LIST_LIMIT);
+    let more = match (hidden, ctx.public_url) {
         (0, _) => None,
         (n, Some(url)) => Some((
             format!("… and {n} more: {url}"),
@@ -249,16 +295,7 @@ pub fn list(
         )),
         (n, None) => Some((format!("… and {n} more"), format!("… and {n} more"))),
     };
-    let mut plain = lines.join("\n");
-    let mut html = format!(
-        "<strong>{}</strong><br>{}",
-        html_escape(&lines[0]),
-        lines[1..]
-            .iter()
-            .map(|l| html_escape(l))
-            .collect::<Vec<_>>()
-            .join("<br>")
-    );
+    let (mut plain, mut html) = titled(&lines);
     if let Some((p, h)) = more {
         plain.push('\n');
         plain.push_str(&p);
@@ -268,33 +305,8 @@ pub fn list(
     (plain, html)
 }
 
-pub fn help(public_url: Option<&str>) -> Message {
-    let mut lines = vec![
-        "🏠 House tasks",
-        "➕ !task <what>: new task",
-        "🏷️ Tag it: #kitchen #repair !urgent",
-        "📋 !tasks · !mine",
-        "⏸️ !tasks waiting · ✅ !tasks done",
-        "",
-        "👆 On a task card:",
-        "✋ take it · ✅ done",
-        "💬 Reply in its thread to comment or add photos.",
-        "",
-        "🧵 In a task thread, or with a number (!done 12):",
-        "✅ !done · 🙋 !claim · 👋 !unclaim",
-        "⏸️ !wait <reason> · 🗑️ !drop · 🔄 !reopen",
-        "🔥 !prio high · 📍 !loc Kitchen",
-        "🏷️ !cat repair · 📅 !due fri",
-        "👤 !assign @name · 📝 !desc <text>",
-        "✏️ !rename <title>",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
-    if public_url.is_some() {
-        lines.push(String::new());
-        lines.push("🌐 !web: your personal link to the web app".to_owned());
-    }
+/// The first line bold, the rest as it is.
+fn titled(lines: &[String]) -> Message {
     let plain = lines.join("\n");
     let html = format!(
         "<strong>{}</strong><br>{}",
@@ -308,30 +320,115 @@ pub fn help(public_url: Option<&str>) -> Message {
     (plain, html)
 }
 
-// ── Reminders ─────────────────────────────────────────────────────────────────
+pub fn device_state_emoji(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Ok => "🟢",
+        DeviceState::Faulty => "🟠",
+        DeviceState::OutOfService => "🔴",
+    }
+}
 
-/// A task is mentioned in a reminder at most this often.
-pub const REMIND_EVERY_DAYS: i64 = 3;
+/// `!devices`: the devices in service, with their state and place.
+pub fn devices(devices: &[Device], ctx: &Ctx) -> Message {
+    if devices.is_empty() {
+        let text = "⚙️ No devices recorded yet.".to_owned();
+        return (text.clone(), html_escape(&text));
+    }
+    let mut lines = vec![format!("⚙️ Devices ({})", devices.len())];
+    for d in devices.iter().take(LIST_LIMIT * 2) {
+        let mut line = format!("{} {} · {}", device_state_emoji(d.state), d.id, d.name);
+        if d.state != DeviceState::Ok {
+            line.push_str(&format!(" · {}", d.state.label()));
+        }
+        if let Some(place) = place_label(&d.place, ctx.places, false) {
+            line.push_str(&format!(" · {place}"));
+        }
+        lines.push(line);
+    }
+    lines.push("💡 !device <number> on an item links it".to_owned());
+    titled(&lines)
+}
+
+/// `!plans`: recurring maintenance, next due first.
+pub fn plans(plans: &[Plan], ctx: &Ctx) -> Message {
+    if plans.is_empty() {
+        let text = "🛠️ No maintenance plans yet.".to_owned();
+        return (text.clone(), html_escape(&text));
+    }
+    let mut lines = vec![format!("🛠️ Maintenance ({})", plans.len())];
+    for p in plans.iter().take(LIST_LIMIT * 2) {
+        let mut line = format!(
+            "• {} · every {} · next {}",
+            p.title,
+            plural(p.interval_days, "day", "days"),
+            short_date(p.next_due)
+        );
+        if let Some(d) = p.device_id {
+            line.push_str(&format!(" · ⚙️ {}", ctx.names.device(d)));
+        }
+        if let Some(id) = p.open_item {
+            line.push_str(&format!(" · open as #{id}"));
+        }
+        lines.push(line);
+    }
+    titled(&lines)
+}
+
+pub fn help(public_url: Option<&str>) -> Message {
+    let mut lines = vec![
+        "🏠 House work",
+        "➕ !task <what>: report damage, a fault, a job",
+        "🏷️ Tag it: #kitchen #damage !urgent",
+        "📋 !tasks · !mine · !tasks done",
+        "⚙️ !devices · 🛠️ !plans",
+        "",
+        "👆 On a card:",
+        "✋ take it · ✅ done",
+        "💬 Reply in its thread to comment or add photos.",
+        "",
+        "🧵 In a thread, or with a number (!done 12):",
+        "✅ !done · 🙋 !claim · 👋 !unclaim",
+        "⚪ !close · 🔄 !reopen",
+        "🔥 !prio high · 📍 !loc kitchen",
+        "🏷️ !kind repair · 📅 !due fri",
+        "👤 !assign @name · 👥 !group <group>",
+        "⚙️ !device <number> · 📝 !desc <text>",
+        "✏️ !rename <title>",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    if public_url.is_some() {
+        lines.push(String::new());
+        lines.push("🌐 !web: the house on the web".to_owned());
+    }
+    titled(&lines)
+}
+
+// ── Reminders ─────────────────────────────────────────────────────────────────
 
 /// What the daily check-in is about. Empty when nothing needs attention.
 #[derive(Debug, Default, PartialEq)]
 pub struct Digest {
-    pub overdue: Vec<u32>,
-    pub urgent_unclaimed: Vec<u32>,
-    pub stuck: Vec<u32>,
+    pub overdue: Vec<ItemId>,
+    pub urgent_unclaimed: Vec<ItemId>,
+    pub stuck: Vec<ItemId>,
+    /// Maintenance that is due and nobody took.
+    pub maintenance: Vec<ItemId>,
 }
 
 impl Digest {
     pub fn is_empty(&self) -> bool {
-        self.overdue.is_empty() && self.urgent_unclaimed.is_empty() && self.stuck.is_empty()
+        self.ids().is_empty()
     }
 
-    pub fn ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self
+    pub fn ids(&self) -> Vec<ItemId> {
+        let mut ids: Vec<ItemId> = self
             .overdue
             .iter()
             .chain(&self.urgent_unclaimed)
             .chain(&self.stuck)
+            .chain(&self.maintenance)
             .copied()
             .collect();
         ids.sort_unstable();
@@ -340,23 +437,27 @@ impl Digest {
     }
 }
 
-pub fn digest(state: &State, today: NaiveDate, stale_days: u32) -> Digest {
+/// What needs attention among the open `items` on `today`: each item in one section, and none
+/// mentioned in the last [`REMIND_EVERY_DAYS`].
+pub fn digest(items: &[Item], today: NaiveDate, stale_days: u32) -> Digest {
     let mut d = Digest::default();
-    let recently_reminded = |t: &Task| {
+    let recently_reminded = |t: &Item| {
         t.last_reminded
             .is_some_and(|r| (today - r).num_days() < REMIND_EVERY_DAYS)
     };
-    for t in state
-        .tasks
-        .values()
+    for t in items
+        .iter()
         .filter(|t| t.is_open() && !recently_reminded(t))
     {
+        let untaken = t.assignee.is_none();
         if t.due.is_some_and(|due| due < today) {
             d.overdue.push(t.id);
-        } else if t.priority == Priority::Urgent && t.assignee.is_none() {
+        } else if t.priority == Priority::Urgent && untaken {
             d.urgent_unclaimed.push(t.id);
-        } else if t.status == Status::Doing
-            && (today - t.updated_at.date_naive()).num_days() >= stale_days as i64
+        } else if t.plan_id.is_some() && untaken && t.due.is_some_and(|due| due <= today) {
+            d.maintenance.push(t.id);
+        } else if t.status == Status::InProgress
+            && (today - t.updated_at.date_naive()).num_days() >= i64::from(stale_days)
         {
             d.stuck.push(t.id);
         }
@@ -364,18 +465,24 @@ pub fn digest(state: &State, today: NaiveDate, stale_days: u32) -> Digest {
     d
 }
 
-/// The daily check-in. Assignees of overdue and stuck tasks are mentioned;
-/// the text is raw MXIDs, made pills by `outgoing::digest`.
-pub fn digest_message(d: &Digest, state: &State, today: NaiveDate) -> String {
-    let mut lines = vec!["🏠 **House check-in**".to_owned()];
-    let who = |t: &Task| {
-        t.assignee
-            .clone()
-            .unwrap_or_else(|| "nobody yet".to_owned())
+/// The daily check-in. Those who have the overdue and stuck items are mentioned; the text has
+/// raw Matrix IDs, made pills by `outgoing::digest`.
+pub fn digest_message(d: &Digest, items: &[Item], ctx: &Ctx) -> String {
+    let by_id = |id: &ItemId| items.iter().find(|t| t.id == *id);
+    let who = |t: &Item| match (&t.assignee, &t.group) {
+        (Some(u), _) => u.clone(),
+        (None, Some(g)) => format!("👥 {g}"),
+        (None, None) => "nobody yet".to_owned(),
     };
+    let place = |t: &Item| {
+        place_label(&t.place, ctx.places, false)
+            .map(|l| format!(" · {l}"))
+            .unwrap_or_default()
+    };
+    let mut lines = vec!["🏠 **House check-in**".to_owned()];
     if !d.overdue.is_empty() {
         lines.push("⚠️ **Overdue**".to_owned());
-        for t in d.overdue.iter().filter_map(|id| state.tasks.get(id)) {
+        for t in d.overdue.iter().filter_map(by_id) {
             let due = t.due.map(short_date).unwrap_or_default();
             lines.push(format!(
                 "• #{} {} · was due {due} · {}",
@@ -387,23 +494,20 @@ pub fn digest_message(d: &Digest, state: &State, today: NaiveDate) -> String {
     }
     if !d.urgent_unclaimed.is_empty() {
         lines.push("🔥 **Urgent, nobody on it yet**".to_owned());
-        for t in d
-            .urgent_unclaimed
-            .iter()
-            .filter_map(|id| state.tasks.get(id))
-        {
-            let place = t
-                .location
-                .as_deref()
-                .map(|l| format!(" · {l}"))
-                .unwrap_or_default();
-            lines.push(format!("• #{} {}{place}", t.id, t.title));
+        for t in d.urgent_unclaimed.iter().filter_map(by_id) {
+            lines.push(format!("• #{} {}{}", t.id, t.title, place(t)));
+        }
+    }
+    if !d.maintenance.is_empty() {
+        lines.push("🛠️ **Maintenance due**".to_owned());
+        for t in d.maintenance.iter().filter_map(by_id) {
+            lines.push(format!("• #{} {}{} · {}", t.id, t.title, place(t), who(t)));
         }
     }
     if !d.stuck.is_empty() {
         lines.push("💤 **No news for a while**".to_owned());
-        for t in d.stuck.iter().filter_map(|id| state.tasks.get(id)) {
-            let days = (today - t.updated_at.date_naive()).num_days();
+        for t in d.stuck.iter().filter_map(by_id) {
+            let days = (ctx.today - t.updated_at.date_naive()).num_days();
             lines.push(format!(
                 "• #{} {} · {} · {days} days",
                 t.id,
@@ -416,36 +520,33 @@ pub fn digest_message(d: &Digest, state: &State, today: NaiveDate) -> String {
     lines.join("\n")
 }
 
-/// The weekly summary: what got done (with thanks) and what is left.
-/// `None` in a completely quiet week.
-pub fn weekly_message(state: &State, since: chrono::DateTime<Utc>) -> Option<String> {
-    let done: Vec<&Task> = state
-        .tasks
-        .values()
+/// The weekly summary: what got done since `since` (with thanks), what is left. `None` in a
+/// completely quiet week.
+pub fn weekly_message(
+    open: &[Item],
+    done: &[Item],
+    since: DateTime<Utc>,
+    names: &Names,
+) -> Option<String> {
+    let done: Vec<&Item> = done
+        .iter()
         .filter(|t| t.status == Status::Done && t.closed_at.is_some_and(|c| c >= since))
         .collect();
-    let open = state.tasks.values().filter(|t| t.is_open()).count();
-    let waiting = state
-        .tasks
-        .values()
-        .filter(|t| t.status == Status::Waiting)
+    let urgent = open
+        .iter()
+        .filter(|t| t.priority == Priority::Urgent)
         .count();
-    let urgent = state
-        .tasks
-        .values()
-        .filter(|t| t.is_open() && t.priority == Priority::Urgent)
-        .count();
-    if done.is_empty() && open == 0 {
+    if done.is_empty() && open.is_empty() {
         return None;
     }
     let mut lines = Vec::new();
     if done.is_empty() {
-        lines.push("🏠 **This week** · nothing closed yet 🌱".to_owned());
+        lines.push("🏠 **This week** · nothing finished yet 🌱".to_owned());
     } else {
-        let mut by_person: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut by_person: BTreeMap<String, usize> = BTreeMap::new();
         for t in &done {
             if let Some(u) = &t.closed_by {
-                *by_person.entry(state.name_of(u)).or_default() += 1;
+                *by_person.entry(names.person(u)).or_default() += 1;
             }
         }
         let mut thanks: Vec<(String, usize)> = by_person.into_iter().collect();
@@ -462,16 +563,16 @@ pub fn weekly_message(state: &State, since: chrono::DateTime<Utc>) -> Option<Str
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "🏠 **This week** · {} task{} done",
-            done.len(),
-            if done.len() == 1 { "" } else { "s" }
+            "🏠 **This week** · {} done",
+            plural(done.len() as u32, "thing", "things")
         ));
         lines.push(format!("🙌 Thanks {thanks}!"));
+        let maintained = done.iter().filter(|t| t.plan_id.is_some()).count();
+        if maintained > 0 {
+            lines.push(format!("🛠️ {maintained} of it maintenance"));
+        }
     }
-    let mut left = vec![format!("{open} open")];
-    if waiting > 0 {
-        left.push(format!("{waiting} waiting"));
-    }
+    let mut left = vec![format!("{} open", open.len())];
     if urgent > 0 {
         left.push(format!("🔥 {urgent} urgent"));
     }
@@ -482,169 +583,179 @@ pub fn weekly_message(state: &State, since: chrono::DateTime<Utc>) -> Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Change, Draft};
-    use chrono::{DateTime, Duration};
 
     fn house() -> HouseConfig {
         toml::from_str("room_id = \"!r:x\"").unwrap()
     }
 
     fn at(day: u32) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(&format!("2026-09-{day:02}T10:00:00Z"))
-            .unwrap()
-            .with_timezone(&Utc)
+        format!("2026-09-{day:02}T10:00:00Z").parse().unwrap()
     }
 
-    fn state_with(tasks: Vec<Task>) -> State {
-        let mut state = State::default();
-        state.members.insert("@alice:x".into(), "Alice".into());
-        state.members.insert("@bob:x".into(), "Bob".into());
-        for t in tasks {
-            state.tasks.insert(t.id, t);
+    fn names() -> Names {
+        Names {
+            members: BTreeMap::from([
+                ("@alice:x".to_owned(), "Alice".to_owned()),
+                ("@bob:x".to_owned(), "Bob".to_owned()),
+            ]),
+            devices: BTreeMap::from([(4, "Boiler".to_owned())]),
+            ..Default::default()
         }
-        state
     }
 
-    fn task(id: u32, title: &str) -> Task {
-        Task::new(
+    fn item(id: ItemId, title: &str) -> Item {
+        Item {
             id,
-            Draft {
-                title: title.into(),
-                ..Default::default()
-            },
-            "@bob:x",
-            at(20),
-        )
+            kind: "repair".into(),
+            title: title.into(),
+            description: String::new(),
+            status: Status::Open,
+            priority: Priority::Normal,
+            due: None,
+            place: Place::default(),
+            device_id: None,
+            plan_id: None,
+            reporter: "@bob:x".into(),
+            assignee: None,
+            group: None,
+            created_at: at(20),
+            updated_at: at(20),
+            closed_at: None,
+            closed_by: None,
+            card: None,
+            last_reminded: None,
+            photos: 0,
+            comments: 0,
+        }
     }
 
     #[test]
-    fn open_card_shows_what_matters_and_how_to_act() {
-        let mut t = task(12, "Fix the kitchen tap");
+    fn an_open_card_shows_what_matters_and_how_to_act() {
+        let places = crate::places::tests::places();
+        let (house, names) = (house(), names());
+        let ctx = Ctx {
+            house: &house,
+            places: Some(&places),
+            names: &names,
+            public_url: Some("https://h.example"),
+            today: NaiveDate::from_ymd_opt(2026, 9, 27).unwrap(),
+        };
+        let mut t = item(12, "Fix the kitchen tap");
         t.priority = Priority::Urgent;
-        t.category = Some("repair".into());
-        t.location = Some("Kitchen".into());
+        t.place = Place::model("1-k", None);
         t.due = NaiveDate::from_ymd_opt(2026, 10, 2);
-        let state = state_with(vec![t.clone()]);
-        let today = NaiveDate::from_ymd_opt(2026, 9, 27).unwrap();
-
-        let (plain, html) = card(&t, &state, &house(), Some("https://h.example"), today);
-
+        t.device_id = Some(4);
+        t.photos = 1;
+        t.comments = 2;
+        let (plain, html) = card(&t, &ctx);
         assert_eq!(
             plain,
             "🟠 #12 Fix the kitchen tap\n\
-             🔥 Urgent · 🔧 Repair · 📍 Kitchen · 📅 Fri 2 Oct\n\
+             🔥 Urgent · 🔧 Repair · 📍 1.01 Kitchen · First floor · 📅 Fri 2 Oct\n\
+             ⚙️ Boiler\n\
              🙋 Up for grabs · ✍️ by Bob\n\
-             ✋ take it · ✅ done · 💬 details in thread · https://h.example/#/task/12"
+             📎 1 photo · 💬 2 comments\n\
+             ✋ take it · ✅ done · 💬 details in thread · https://h.example/#/item/12"
         );
         assert!(html.contains("<strong>#12 Fix the kitchen tap</strong>"));
-        assert!(html.contains("href=\"https://h.example/#/task/12\""));
+
+        // a private room stays neutral, a place the model lost says so, a group has it
+        t.place = Place::model("1-b", None);
+        t.group = Some("caretakers".into());
+        let (plain, _) = card(&t, &ctx);
+        assert!(
+            plain.contains("📍 1.02 Private room · First floor"),
+            "{plain}"
+        );
+        assert!(plain.contains("👥 caretakers · ✍️ by Bob"), "{plain}");
+        t.place = Place::model("9-x", None);
+        assert!(card(&t, &ctx).0.contains("📍 place unknown"));
     }
 
     #[test]
-    fn closed_card_collapses_to_who_and_when() {
-        let mut t = task(3, "Buy bulbs");
-        t.apply(Change::Status(Status::Done, None), "@alice:x", at(26));
-        let state = state_with(vec![t.clone()]);
-        let (plain, _) = card(&t, &state, &house(), None, at(27).date_naive());
-        assert_eq!(plain, "✅ #3 Buy bulbs\n🙌 Done by Alice · Sat 26 Sep");
-    }
-
-    #[test]
-    fn lists_put_urgent_first_and_waiting_last() {
-        let mut a = task(1, "Buy bulbs");
-        a.priority = Priority::Low;
-        let mut b = task(2, "Water leak");
-        b.priority = Priority::Urgent;
-        b.location = Some("Bathroom".into());
-        let mut c = task(3, "Boiler service");
-        c.apply(
-            Change::Status(Status::Waiting, Some("landlord".into())),
-            "@bob:x",
-            at(21),
-        );
-        let mut d = task(4, "Mow the lawn");
-        d.apply(
-            Change::Assignee(Some("@alice:x".into())),
-            "@alice:x",
-            at(21),
-        );
-        let state = state_with(vec![a, b, c, d]);
-
-        let (plain, _) = list(&state, &house(), ListFilter::Open, "@alice:x", None);
+    fn a_closed_card_collapses_to_who_and_when() {
+        let (house, names) = (house(), names());
+        let ctx = Ctx {
+            house: &house,
+            places: None,
+            names: &names,
+            public_url: None,
+            today: NaiveDate::from_ymd_opt(2026, 9, 27).unwrap(),
+        };
+        let mut t = item(3, "Buy bulbs");
+        t.status = Status::Done;
+        t.closed_by = Some("@alice:x".into());
+        t.closed_at = Some(at(26));
         assert_eq!(
-            plain,
-            "📋 Open tasks (4)\n\
-             🔥 #2 Water leak · Bathroom · up for grabs\n\
-             #4 Mow the lawn · Alice\n\
-             💤 #1 Buy bulbs · up for grabs\n\
-             ⏸️ #3 Boiler service · waiting on landlord"
+            card(&t, &ctx).0,
+            "✅ #3 Buy bulbs\n🙌 Done by Alice · Sat 26 Sep"
         );
-        let (mine, _) = list(&state, &house(), ListFilter::Mine, "@alice:x", None);
-        assert!(mine.contains("#4 Mow the lawn"));
-        assert!(!mine.contains("#2"));
-
-        let empty = state_with(vec![]);
-        assert!(list(&empty, &house(), ListFilter::Open, "@a:x", None)
-            .0
-            .contains("in order"));
+        assert_eq!(
+            deleted_card(3, "@alice:x", &names).0,
+            "🗑️ #3 was removed by Alice"
+        );
     }
 
     #[test]
-    fn digest_picks_overdue_urgent_and_stuck_but_not_twice_in_a_row() {
+    fn the_check_in_names_each_item_once() {
         let today = NaiveDate::from_ymd_opt(2026, 9, 27).unwrap();
-        let mut overdue = task(1, "Gutter");
+        let mut overdue = item(1, "Leak");
         overdue.due = NaiveDate::from_ymd_opt(2026, 9, 25);
-        let mut urgent = task(2, "Leak");
+        overdue.priority = Priority::Urgent;
+        let mut urgent = item(2, "Window");
         urgent.priority = Priority::Urgent;
-        let mut stuck = task(3, "Paint door");
-        stuck.apply(Change::Assignee(Some("@bob:x".into())), "@bob:x", at(10));
-        let mut fresh = task(4, "Fine");
-        fresh.apply(Change::Assignee(Some("@bob:x".into())), "@bob:x", at(26));
-        let mut nagged = task(5, "Nagged");
-        nagged.due = NaiveDate::from_ymd_opt(2026, 9, 1);
-        nagged.last_reminded = Some(today - Duration::days(1));
-        let state = state_with(vec![overdue, urgent, stuck, fresh, nagged]);
-
-        let d = digest(&state, today, 7);
+        let mut service = item(3, "Boiler service");
+        service.plan_id = Some(1);
+        service.due = Some(today);
+        let mut stuck = item(4, "Paint");
+        stuck.status = Status::InProgress;
+        stuck.assignee = Some("@alice:x".into());
+        let mut reminded = item(5, "Urgent too");
+        reminded.priority = Priority::Urgent;
+        reminded.last_reminded = Some(today - chrono::Duration::days(1));
+        let items = vec![overdue, urgent, service, stuck, reminded];
+        let d = digest(&items, today, 7);
         assert_eq!(
             d,
             Digest {
                 overdue: vec![1],
                 urgent_unclaimed: vec![2],
-                stuck: vec![3]
+                stuck: vec![4],
+                maintenance: vec![3],
             }
         );
-
-        let text = digest_message(&d, &state, today);
+        let (house, names) = (house(), names());
+        let ctx = Ctx {
+            house: &house,
+            places: None,
+            names: &names,
+            public_url: None,
+            today,
+        };
+        let text = digest_message(&d, &items, &ctx);
         assert!(
-            text.contains("• #3 Paint door · @bob:x · 17 days"),
+            text.contains("🛠️ **Maintenance due**\n• #3 Boiler service · nobody yet"),
             "{text}"
         );
-        assert!(digest(&state_with(vec![task(9, "calm")]), today, 7).is_empty());
+        assert!(text.contains("• #4 Paint · @alice:x · 7 days"), "{text}");
+        assert!(digest(&[], today, 7).is_empty());
     }
 
     #[test]
-    fn weekly_summary_thanks_people_and_stays_quiet_in_an_empty_house() {
-        let mut a = task(1, "Bulbs");
-        a.apply(Change::Status(Status::Done, None), "@alice:x", at(25));
-        let mut b = task(2, "Bins");
-        b.apply(Change::Status(Status::Done, None), "@alice:x", at(26));
-        let mut c = task(3, "Door");
-        c.apply(Change::Status(Status::Done, None), "@bob:x", at(26));
-        let old = {
-            let mut t = task(4, "Old");
-            t.apply(Change::Status(Status::Done, None), "@bob:x", at(1));
-            t
-        };
-        let state = state_with(vec![a, b, c, old, task(5, "Open one")]);
-
-        let text = weekly_message(&state, at(21)).unwrap();
-        assert!(
-            text.contains("3 tasks done\n🙌 Thanks Alice (2), Bob!"),
-            "{text}"
+    fn the_summary_thanks_by_name_and_stays_quiet_in_a_quiet_week() {
+        let names = names();
+        let mut a = item(1, "Tap");
+        a.status = Status::Done;
+        a.closed_by = Some("@alice:x".into());
+        a.closed_at = Some(at(26));
+        let mut b = a.clone();
+        b.id = 2;
+        b.plan_id = Some(1);
+        let text = weekly_message(&[item(3, "Open")], &[a, b], at(20), &names).unwrap();
+        assert_eq!(
+            text,
+            "🏠 **This week** · 2 things done\n🙌 Thanks Alice (2)!\n🛠️ 1 of it maintenance\n📋 1 open"
         );
-        assert!(text.contains("📋 1 open"));
-
-        assert!(weekly_message(&State::default(), at(21)).is_none());
+        assert_eq!(weekly_message(&[], &[], at(20), &names), None);
     }
 }

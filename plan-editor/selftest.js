@@ -323,8 +323,69 @@
     }
   });
 
+  test('render: a room number comes before the name, also on a private room', () => {
+    const g = grid();
+    room(g, '1', 'a01').number = '1.01';
+    room(g, '1', 'a01').name = 'Kitchen';
+    room(g, '1', 'a02').number = '1.02';
+    room(g, '1', 'a02').name = 'Kim';
+    room(g, '1', 'a02').private = true;
+    const svg = H.renderFloorSVG(g, '1', { hidePrivate: true, privateLabel: 'Private' });
+    assert(svg.indexOf('>1.01 Kitchen<') > 0, 'number and name');
+    assert(svg.indexOf('>1.02 Private<') > 0 && svg.indexOf('Kim') < 0, 'private: number, no name');
+    const text = H.serialize(g);
+    assert(text.indexOf('"section"') < 0 || text.indexOf('"number"') > text.indexOf('"section"'), 'number after section');
+    assert(text.indexOf('"number": "1.01",\n          "name": "Kitchen"') > 0, 'number before name');
+  });
+
+  test('room number: set, cleared, a number twice is a warning', () => {
+    let g = run(grid(), 'setRoomProps', { floor: '1', stacks: ['a01'], props: { number: ' 1.01 ' } }).model;
+    eq(room(g, '1', 'a01').number, '1.01', 'trimmed');
+    g = run(g, 'setRoomProps', { floor: '1', stacks: ['a02'], props: { number: '1.01' } }).model;
+    const dup = H.validate(g).filter((i) => i.code === 'dup-number');
+    eq(dup.map((i) => [i.severity, i.params.room, i.params.other]), [['warning', '1-a02', '1-a01']], 'one warning');
+    g = run(g, 'setRoomProps', { floor: '1', stacks: ['a02'], props: { number: '' } }).model;
+    assert(!('number' in room(g, '1', 'a02')), 'empty clears');
+    noErrors(g);
+    eq(H.validate(g).filter((i) => /number/.test(i.code)).length, 0, 'no number warnings');
+  });
+
+  test('label point: in the middle of a bent corridor, not at an end', () => {
+    const L = [[5, 2], [6.4, 2], [6.4, 10.6], [11, 10.6], [11, 12], [5, 12]];
+    const lp = H.geom.labelPoint(L);
+    assert(H.geom.pointInPolygon(lp.pt, L), 'inside');
+    assert(lp.r > 0.6, 'well inside: ' + lp.r);
+    assert(lp.pt[1] > 4 && lp.pt[0] < 9, 'away from both ends: ' + lp.pt);
+  });
+
+  test('render: plain drawing without ids and uncertainty, extra room classes', () => {
+    const g = grid();
+    room(g, '1', 'a02').confidence = 'unknown';
+    room(g, '1', 'a03').state = 'disputed';
+    const svg = H.renderFloorSVG(g, '1', { plain: true, labelIds: false, roomClass: (r) => (r.stack === 'a01' ? 'has-open' : '') });
+    assert(svg.indexOf('hatch-unknown)') < 0 && svg.indexOf('hatch-disputed)') < 0, 'no hatches');
+    assert(svg.indexOf('hp-conf-unknown') < 0 && svg.indexOf('hp-state-disputed') < 0, 'no uncertainty classes');
+    assert(svg.indexOf('hp-label-id') < 0, 'no ids in labels');
+    assert(/class="hp-room hp-kind-room hp-conf-probable hp-state-existing has-open"/.test(svg), 'extra class');
+  });
+
   /* ---------- editor-level tests (browser only) ---------- */
   const E = G.PlanEditor;
+
+  test('editor: the room panel edits the number', () => {
+    if (!isBrowser || !E) return 'skip';
+    const keep = E.model() ? { m: E.model(), f: E.floorId() } : null;
+    E.load(grid(), { name: 'grid.json' });
+    E.setFloor('1');
+    E.select('room', ['1-a01']);
+    const input = document.querySelector('#panel-props input.room-number');
+    assert(input, 'number field');
+    input.value = '1.07';
+    input.dispatchEvent(new Event('change'));
+    eq(room(E.model(), '1', 'a01').number, '1.07', 'set from the panel');
+    assert(/1\.07/.test(H.renderFloorSVG(E.model(), '1')), 'drawn');
+    if (keep) { E.load(keep.m, {}); E.setFloor(keep.f); }
+  });
 
   test('embedded model is loaded and shown (bundle)', () => {
     if (!isBrowser) return 'skip';

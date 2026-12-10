@@ -68,7 +68,7 @@ away, deleted); an ID in it is never handed out again.
 
 ```json
 {
-  "id": "1-a03", "stack": "a03", "section": "a",
+  "id": "1-a03", "stack": "a03", "section": "a", "number": "1.03",
   "name": "Kitchen", "kind": "kitchen",
   "outline": ["v001", "v002", "v007", "v006"],
   "private": false,
@@ -78,6 +78,10 @@ away, deleted); an ID in it is never handed out again.
 ```
 
 - `id` is `<floor id>-<stack>`.
+- `number` (optional): what the house calls the room ("1.03", "B12"), free text,
+  independent of `id`, `stack` and `name`; labels show it before the name. A
+  number used by two rooms of one floor is a warning, not an error. Absent when
+  the room has none.
 - `kind`: `room` | `kitchen` | `bath` | `hall` | `stairs` | `shop` | `storage` |
   `shaft` | `passage` | `outdoor` | `unknown`.
 - `outline`: vertex IDs in order, closed implicitly, no self-intersection.

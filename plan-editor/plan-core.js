@@ -163,22 +163,36 @@
     return probes(P).some((q) => strictlyInside(q, Q)) || probes(Q).some((q) => strictlyInside(q, P));
   }
 
-  /** A good label position: roughly the point farthest from the outline. Returns {pt, r}. */
+  /**
+   * A good label position: a point well inside the outline (near the largest inscribed circle;
+   * along a long or bent corridor, the middle of it rather than an end). Returns {pt, r}.
+   */
   function labelPoint(p) {
     const bb = bbox(p), w = bb.maxX - bb.minX, h = bb.maxY - bb.minY;
-    let best = null, bestD = -1;
-    const N = 14;
-    for (let i = 0; i < N; i++) {
-      for (let j = 0; j < N; j++) {
-        const q = [bb.minX + (i + 0.5) * w / N, bb.minY + (j + 0.5) * h / N];
+    const step0 = Math.max(Math.max(w, h) / 30, Math.min(w, h) / 12) || 1;
+    const nx = Math.max(1, Math.round(w / step0)), ny = Math.max(1, Math.round(h / step0));
+    const found = [];
+    let bestD = -1;
+    for (let i = 0; i < nx; i++) {
+      for (let j = 0; j < ny; j++) {
+        const q = [bb.minX + (i + 0.5) * w / nx, bb.minY + (j + 0.5) * h / ny];
         if (!pointInPolygon(q, p)) continue;
         const d = distToBoundary(q, p);
-        if (d > bestD) { bestD = d; best = q; }
+        found.push([q, d]);
+        if (d > bestD) bestD = d;
       }
     }
-    if (!best) return { pt: centroid(p), r: 0 };
-    let step = Math.max(w, h) / N;
-    for (let k = 0; k < 8; k++) {
+    if (!found.length) return { pt: centroid(p), r: 0 };
+    // of the points about as deep as the deepest, the one nearest their middle
+    const near = found.filter((x) => x[1] >= 0.85 * bestD);
+    const mx = near.reduce((a, x) => a + x[0][0], 0) / near.length, my = near.reduce((a, x) => a + x[0][1], 0) / near.length;
+    let best = near[0][0];
+    bestD = near[0][1];
+    near.forEach((x) => {
+      if (Math.hypot(x[0][0] - mx, x[0][1] - my) < Math.hypot(best[0] - mx, best[1] - my)) { best = x[0]; bestD = x[1]; }
+    });
+    let step = Math.max(w / nx, h / ny);
+    for (let k = 0; k < 6; k++) {
       step /= 2;
       const c = best;
       for (let dx = -1; dx <= 1; dx++) {
@@ -464,7 +478,7 @@
 
   /* ---------- operations: op(model, args) mutates model, returns {args, portable?, ...} ---------- */
 
-  const ROOM_PROPS = { name: 'string', kind: 'kind', section: 'section', private: 'boolean', state: 'state', confidence: 'confidence', source: 'source', note: 'string' };
+  const ROOM_PROPS = { number: 'number', name: 'string', kind: 'kind', section: 'section', private: 'boolean', state: 'state', confidence: 'confidence', source: 'source', note: 'string' };
 
   function opSetRoomProps(m, a) {
     const f = getFloor(m, a.floor);
@@ -476,6 +490,8 @@
       const t = ROOM_PROPS[k], v = a.props[k];
       if (!t) throw new PlanError('bad-value', { field: k, value: v });
       if (t === 'string') props[k] = String(v == null ? '' : v);
+      // a room number is free text; an empty one is no number
+      else if (t === 'number') props[k] = String(v == null ? '' : v).trim() || null;
       else if (t === 'boolean') props[k] = !!v;
       else if (t === 'section') {
         if (v && !(m.sections || []).some((s) => s.id === v)) throw new PlanError('bad-value', { field: k, value: v });
@@ -1016,7 +1032,7 @@
         if (!ID_RE.test(v)) add('error', 'bad-id', f.id, { vertex: v }, { what: 'vertex', id: v });
         if (!isPoint(V[v])) add('error', 'bad-coords', f.id, { vertex: v }, { vertex: v });
       });
-      const stacks = {}, polys = [];
+      const stacks = {}, numbers = {}, polys = [];
       (f.rooms || []).forEach((r) => {
         const refs = { room: r.id };
         if (typeof r.id !== 'string' || !r.id || /[\s|]/.test(r.id)) add('error', 'bad-id', f.id, refs, { what: 'room', id: r.id });
@@ -1032,6 +1048,13 @@
           if (r[x[0]] !== undefined && ENUMS[x[1]].indexOf(r[x[0]]) < 0) add('error', 'bad-value', f.id, refs, { field: x[0], value: r[x[0]], room: r.id });
         });
         if (r.section && !sectionIds[r.section]) add('warning', 'unknown-section', f.id, refs, { room: r.id, section: r.section });
+        if (r.number !== undefined) {
+          const num = typeof r.number === 'string' ? r.number.trim() : '';
+          if (!num) add('warning', 'empty-number', f.id, refs, { room: r.id });
+          // two rooms with one number: a mistake as a rule, but a house may count so
+          else if (r.state !== 'removed' && numbers[num]) add('warning', 'dup-number', f.id, refs, { room: r.id, number: num, other: numbers[num] });
+          else if (r.state !== 'removed') numbers[num] = r.id;
+        }
         const o = Array.isArray(r.outline) ? r.outline : [];
         const missing = o.filter((v) => !isPoint(V[v]));
         if (missing.length) { add('error', 'missing-vertex', f.id, refs, { room: r.id, vertex: missing[0] }); return; }
@@ -1112,7 +1135,7 @@
     section: ['id', 'name'],
     floor: ['id', 'name', 'level', 'status', 'note', 'underlays', 'vertices', 'rooms', 'edges', 'openings'],
     underlay: ['id', 'image', 'size', 'transform', 'opacity'],
-    room: ['id', 'stack', 'section', 'name', 'kind', 'outline', 'private', 'state', 'confidence', 'source', 'note'],
+    room: ['id', 'stack', 'section', 'number', 'name', 'kind', 'outline', 'private', 'state', 'confidence', 'source', 'note'],
     edge: ['type', 'confidence'],
     opening: ['id', 'type', 'at', 'width', 'confidence', 'note'],
     history: ['at', 'op', 'floors', 'args', 'note']
@@ -1217,18 +1240,23 @@
    * Renders one floor as an SVG string. Units are metres.
    * opts: showRemoved, showUnderlays (default true), underlayOpacity (factor), resolveImage(path, underlay) -> href|null,
    *       kindLabel(kind), hidePrivate, privateLabel, idPrefix, viewBox [x,y,w,h], wallWidths, scaleBar (default true),
-   *       selection {rooms, edges, openings}, markers [{id, room|at, kind, label}], embedStyle, background, title, className
+   *       selection {rooms, edges, openings}, markers [{id, room|at, kind, label}], embedStyle, background, title, className,
+   *       plain (no uncertainty styling: no hatches, every room, wall and opening drawn as certain), labelIds (default true),
+   *       roomClass(room) -> extra CSS classes for a room's group,
+   *       skipRoom(room) -> true leaves a room out (its fill, label and the walls only it has)
    */
   function renderFloorSVG(model, floorId, opts) {
     opts = opts || {};
-    const f = findFloor(model, floorId);
+    let f = findFloor(model, floorId);
     if (!f) return '';
+    if (opts.skipRoom) f = Object.assign({}, f, { rooms: f.rooms.filter((r) => !opts.skipRoom(r)) });
     const P = opts.idPrefix || '';
     const ww = Object.assign({}, WALL_WIDTHS, opts.wallWidths || {});
     const sel = opts.selection || {};
     const selRooms = toSet(sel.rooms), selEdges = toSet(sel.edges), selOpenings = toSet(sel.openings);
     const showRemoved = !!opts.showRemoved;
     const kindLabel = opts.kindLabel || ((k) => k);
+    const plain = !!opts.plain;
     const bb = floorBBox(f) || { minX: 0, minY: 0, maxX: 10, maxY: 10 };
     const vb = opts.viewBox || [bb.minX - 1, bb.minY - 1, bb.maxX - bb.minX + 2, bb.maxY - bb.minY + 2.6];
     const V = f.vertices;
@@ -1305,9 +1333,11 @@
     out.push('<g class="hp-rooms">');
     rooms.forEach((x, i) => {
       const r = x.r;
-      const kind = pick(r.kind, ENUMS.kind, 'unknown'), conf = pick(r.confidence, ENUMS.confidence, 'probable'), state = pick(r.state, ENUMS.state, 'existing');
+      const kind = pick(r.kind, ENUMS.kind, 'unknown'), conf = plain ? 'probable' : pick(r.confidence, ENUMS.confidence, 'probable');
+      const state = plain && r.state === 'disputed' ? 'existing' : pick(r.state, ENUMS.state, 'existing');
       const cls = ['hp-room', 'hp-kind-' + kind, 'hp-conf-' + conf, 'hp-state-' + state];
       if (r.private) cls.push('hp-private');
+      if (opts.roomClass) { const extra = opts.roomClass(r); if (extra) cls.push(esc(extra)); }
       if (selRooms[r.id]) cls.push('hp-selected');
       out.push('<g class="' + cls.join(' ') + '" id="' + P + 'room-' + esc(r.id) + '" data-room-id="' + esc(r.id) + '" data-stack="' + esc(r.stack) + '"' +
         (r.section ? ' data-section="' + esc(r.section) + '"' : '') + '>');
@@ -1339,7 +1369,7 @@
         const st = styleOf[e.key];
         if (st.type !== type) return;
         const a = V[e.a], b = V[e.b];
-        const cls = ['hp-wall', 'hp-wall-' + type, 'hp-conf-' + st.confidence];
+        const cls = ['hp-wall', 'hp-wall-' + type, 'hp-conf-' + (plain ? 'probable' : st.confidence)];
         if (selEdges[e.key]) cls.push('hp-selected');
         out.push('<line class="' + cls.join(' ') + '" data-edge="' + esc(e.key) + '" x1="' + n4(a[0]) + '" y1="' + n4(a[1]) + '" x2="' + n4(b[0]) + '" y2="' + n4(b[1]) +
           '" stroke-width="' + n4(ww[type]) + '"/>');
@@ -1350,7 +1380,7 @@
     // openings
     out.push('<g class="hp-openings">');
     openings.forEach((x) => {
-      const o = x.o, type = pick(o.type, ENUMS.openingType, 'door'), conf = pick(o.confidence, ENUMS.confidence, 'probable');
+      const o = x.o, type = pick(o.type, ENUMS.openingType, 'door'), conf = plain ? 'probable' : pick(o.confidence, ENUMS.confidence, 'probable');
       const cls = ['hp-opening', 'hp-opening-' + type, 'hp-conf-' + conf];
       if (x.far) cls.push('hp-opening-far');
       if (selOpenings[o.id]) cls.push('hp-selected');
@@ -1388,16 +1418,21 @@
         const r = x.r;
         const lp = labelPoint(x.p);
         const neutral = opts.hidePrivate && r.private;
-        const name = neutral ? (opts.privateLabel || kindLabel(r.kind)) : (r.name || kindLabel(r.kind));
+        // the room's number (what the house calls it) comes first, also on a private room; a
+        // numbered room without a name is just its number, the kind only stands in for both
+        const num = typeof r.number === 'string' ? r.number.trim() : '';
+        const base = neutral ? (opts.privateLabel || kindLabel(r.kind)) : (r.name || (num ? '' : kindLabel(r.kind)));
+        const name = [num, base].filter(Boolean).join(' ');
         let fs = Math.min(0.34, Math.max(0.13, lp.r * 0.42));
         const avail = chordWidth(lp.pt, x.p) * 0.9;
-        const longest = Math.max(String(name).length, String(r.id).length * 0.75);
+        const showId = opts.labelIds !== false;
+        const longest = Math.max(String(name).length, showId ? String(r.id).length * 0.75 : 0);
         if (avail > 0 && longest * 0.56 * fs > avail) fs = Math.max(0.1, avail / (longest * 0.56));
         const fsId = Math.max(0.09, fs * 0.7);
         const cx = n4(lp.pt[0]);
         out.push('<text class="hp-label' + (r.state === 'removed' ? ' hp-label-removed' : '') + '" data-room-id="' + esc(r.id) + '" font-size="' + n4(fs) + '">' +
-          '<tspan class="hp-label-name" x="' + cx + '" y="' + n4(lp.pt[1] - fsId * 0.15) + '">' + esc(name) + '</tspan>' +
-          '<tspan class="hp-label-id" x="' + cx + '" y="' + n4(lp.pt[1] + fs * 0.85) + '" font-size="' + n4(fsId) + '">' + esc(r.id) + '</tspan></text>');
+          '<tspan class="hp-label-name" x="' + cx + '" y="' + n4(showId ? lp.pt[1] - fsId * 0.15 : lp.pt[1] + fs * 0.35) + '">' + esc(name) + '</tspan>' +
+          (showId ? '<tspan class="hp-label-id" x="' + cx + '" y="' + n4(lp.pt[1] + fs * 0.85) + '" font-size="' + n4(fsId) + '">' + esc(r.id) + '</tspan>' : '') + '</text>');
       });
       out.push('</g>');
     }

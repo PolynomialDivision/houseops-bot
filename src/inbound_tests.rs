@@ -1,11 +1,11 @@
-//! What reaches the house's tasks from Matrix and what the bot does, against the mock
+//! What reaches the house's items from Matrix and what the bot does, against the mock
 //! homeserver.
 
-use chrono::Utc;
+use std::sync::Arc;
+
 use mxbot_common::{
     matrix_sdk::ruma::{
-        event_id, events::room::member::MembershipState,
-        events::room::message::RoomMessageEventContentWithoutRelation,
+        event_id, events::room::message::RoomMessageEventContentWithoutRelation,
         events::AnySyncTimelineEvent, serde::Raw, EventId, RoomId, UserId,
     },
     testing::{deliver, events, security, wiremock, Homeserver},
@@ -13,13 +13,23 @@ use mxbot_common::{
 };
 use serde_json::{json, Value};
 
-use crate::{house::House, matrix, model::Status, store::Store};
+use crate::{
+    domain::{EventType, Status},
+    house::{House, Parts},
+    matrix,
+    people::People,
+    places::Places,
+    store,
+};
 
 const HOUSE: &str = "!house:example.org";
 const ELSEWHERE: &str = "!elsewhere:example.org";
 const ADMIN_DM: &str = "!admin-dm:example.org";
+/// Alice's direct chat with the bot: in the bot's `m.direct`, the two of them joined.
+const ALICE_DM: &str = "!alice-dm:example.org";
 const ADMIN: &str = "@admin:example.org";
 const ALICE: &str = "@alice:example.org";
+const BOB: &str = "@bob:example.org";
 const CAROL: &str = "@carol:example.org";
 
 struct Bench {
@@ -27,31 +37,47 @@ struct Bench {
     bot: Bot,
     house: House,
     inbound: mxbot_common::dispatch::Inbound,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 fn room(id: &str) -> &RoomId {
     <&RoomId>::try_from(id).unwrap()
 }
 
+/// The house on the database in `dir`, as `main` starts it (a restart: again), on the test
+/// building; its outbox tries once per round.
+async fn start_house(bot: &Bot, dir: &std::path::Path, public_url: Option<&str>) -> House {
+    let db = store::open(&dir.join("houseops.sqlite3")).await.unwrap();
+    let settings = mxbot_common::settings::Settings::load(
+        dir.join("settings.json"),
+        crate::config::Settings::from_config(&Default::default()),
+    )
+    .await
+    .unwrap();
+    House::new(Parts {
+        bot: Some(bot.clone()),
+        db,
+        config: toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap(),
+        public_url: public_url.map(str::to_owned),
+        settings,
+        places: Some(Arc::new(crate::places::tests::places())),
+        people: People::default(),
+        photos: dir.join("photos"),
+        outbox_policy: Some(mxbot_common::outbox::Policy {
+            retry: mxbot_common::send::Retry::default().attempts(1),
+            backoff: std::time::Duration::ZERO,
+            ..Default::default()
+        }),
+    })
+    .await
+    .unwrap()
+}
+
 /// The bot in the house room, another room and an admin's direct chat, receiving as `main`
-/// does. Alice is in the house room (the server says so), Carol is not.
+/// does. Alice is in the house room (the server says so), Carol is not. The pipeline's clock
+/// goes with tokio's (for a test that waits for a retry).
 async fn houseops_bot() -> Bench {
-    houseops_bot_in(tempfile::tempdir().unwrap()).await
-}
-
-/// [`houseops_bot`] on the store in `dir` (a state file an earlier image left there).
-async fn houseops_bot_in(dir: tempfile::TempDir) -> Bench {
-    houseops_bot_with(dir, None, |inbound| inbound).await
-}
-
-/// [`houseops_bot_in`] with the web app at `public_url`, its pipeline started through `start`
-/// (a clock, say).
-async fn houseops_bot_with(
-    dir: tempfile::TempDir,
-    public_url: Option<&str>,
-    start: impl FnOnce(mxbot_common::dispatch::InboundBuilder) -> mxbot_common::dispatch::InboundBuilder,
-) -> Bench {
+    let dir = tempfile::tempdir().unwrap();
     let server = Homeserver::new().await;
     let bot = server
         .start_bot(
@@ -86,43 +112,20 @@ async fn houseops_bot_with(
         .with_priority(6)
         .mount(server.server().server())
         .await;
-    let store = Store::open(dir.path()).await.unwrap();
-    let settings = mxbot_common::settings::Settings::load(
-        dir.path().join("settings.json"),
-        crate::config::Settings::from_config(&Default::default()),
-    )
-    .await
-    .unwrap();
-    let config = toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap();
-    let house = House::new(
-        bot.clone(),
-        store,
-        config,
-        public_url.map(str::to_owned),
-        settings,
-        fast_outbox(dir.path()),
-    )
-    .await
-    .unwrap();
-    let inbound = start(matrix::inbound(&house)).start().await.unwrap();
+    let house = start_house(&bot, dir.path(), Some("https://house.example.org")).await;
+    let (base, start) = (std::time::SystemTime::now(), tokio::time::Instant::now());
+    let inbound = matrix::inbound(&house)
+        .clock(move || base + start.elapsed())
+        .start()
+        .await
+        .unwrap();
     Bench {
         server,
         bot,
         house,
         inbound,
-        _dir: dir,
+        dir,
     }
-}
-
-/// The cards' outbox in `dir`, one try per round.
-fn fast_outbox(dir: &std::path::Path) -> crate::house::CardsOutbox {
-    crate::house::cards_outbox(&dir.join("live-outbox.json"))
-        .unwrap()
-        .with_policy(mxbot_common::outbox::Policy {
-            retry: mxbot_common::send::Retry::default().attempts(1),
-            backoff: std::time::Duration::ZERO,
-            ..Default::default()
-        })
 }
 
 impl Bench {
@@ -162,17 +165,41 @@ impl Bench {
             .collect()
     }
 
-    async fn task(&self) -> (Status, Option<String>) {
-        self.house.store().read(|state| {
-            let task = &state.tasks[&1];
-            (task.status, task.assignee.clone())
-        })
+    /// Item #1's status and who has it.
+    async fn item(&self) -> (Status, Option<String>) {
+        let item = self
+            .house
+            .read(|c| store::item(c, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        (item.status, item.assignee)
     }
 
     async fn card(&self) -> String {
+        let item = self
+            .house
+            .read(|c| store::item(c, 1))
+            .await
+            .unwrap()
+            .unwrap();
+        item.card.unwrap().event_id
+    }
+
+    async fn count(&self) -> usize {
         self.house
-            .store()
-            .read(|state| state.tasks[&1].card.as_ref().unwrap().event_id.clone())
+            .read(|c| {
+                store::items(
+                    c,
+                    &store::ItemFilter {
+                        open: Some(true),
+                        ..Default::default()
+                    },
+                )
+            })
+            .await
+            .unwrap()
+            .len()
     }
 }
 
@@ -213,9 +240,9 @@ async fn card_edits(bench: &Bench, card: &str) -> Vec<(String, Value, Value)> {
         .collect()
 }
 
-/// A new task's card: posted once with ✋ and ✅ under it, then edited in place, quietly, on a
-/// tap; a comment in its thread changes nothing the card shows: no edit (before: an edit to the
-/// same text).
+/// A new item's card: posted once with ✋ and ✅ under it, then edited in place, quietly, on a
+/// tap and on a comment in its thread (the card counts them); no message in the room for
+/// either.
 #[tokio::test]
 async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
     let bench = houseops_bot().await;
@@ -224,7 +251,7 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
         .deliver(
             HOUSE,
             vec![alice
-                .text_msg("!task Fix the tap")
+                .text_msg("!task Fix the tap #1.01")
                 .event_id(event_id!("$create"))
                 .into_raw_sync()],
         )
@@ -237,6 +264,8 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
         .map(|s| s.first_line())
         .collect();
     assert_eq!(posts, ["🟠 #1 Fix the tap"]);
+    let body = sent[0].content["body"].as_str().unwrap();
+    assert!(body.contains("📍 1.01 Kitchen · First floor"), "{body}");
     let buttons: Vec<(&str, &str)> = sent
         .iter()
         .filter(|s| s.event_type == "m.reaction")
@@ -260,7 +289,8 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
     assert_eq!(edits[0].0, "🔵 #1 Fix the tap");
     assert_eq!((edits[0].1.clone(), edits[0].2.clone()), quiet);
 
-    // a comment in its thread: the card shows the same, it is not edited
+    // a comment in its thread: the card counts it, quietly; nothing posted
+    let answers = bench.answers().await.len();
     bench
         .deliver(
             HOUSE,
@@ -271,49 +301,24 @@ async fn a_card_is_posted_with_its_buttons_and_edited_in_place() {
                 .into_raw_sync()],
         )
         .await;
-    assert_eq!(card_edits(&bench, &card).await.len(), 1);
-    assert_eq!(bench.house.store().read(|s| s.tasks[&1].history.len()), 3);
-}
-
-/// A card the image before the update posted, as its state file has it: a tap edits that card,
-/// nothing is posted again, no button added. The file keeps its format.
-#[tokio::test]
-async fn a_card_from_before_an_update_is_edited_in_place() {
-    let dir = tempfile::tempdir().unwrap();
-    let old = format!(
-        r#"{{"next_id":1,"tasks":{{"1":{{"id":1,"title":"Fix the tap","description":"","status":"open","priority":"normal","location":null,"category":null,"assignee":null,"waiting_on":null,"due":null,"created_by":"{ALICE}","created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:00:00Z","closed_at":null,"closed_by":null,"attachments":[],"history":[],"card":{{"room_id":"{HOUSE}","event_id":"$card-before"}},"last_reminded":null}}}},"sessions":[],"claim_reactions":{{}},"members":{{}},"version":3,"last_digest":null,"last_weekly":null}}"#
-    );
-    std::fs::write(dir.path().join("state.json"), old).unwrap();
-    let path = dir.path().join("state.json");
-    let bench = houseops_bot_in(dir).await;
-    bench
-        .deliver(
-            HOUSE,
-            vec![from(HOUSE, ALICE)
-                .reaction(id("$card-before"), "✅")
-                .event_id(event_id!("$done"))
-                .into_raw_sync()],
-        )
-        .await;
-    assert_eq!(bench.task().await.0, Status::Done);
-    let edits = card_edits(&bench, "$card-before").await;
-    assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].0, "✅ #1 Fix the tap");
-    let sent = bench.server.sent().await;
-    assert!(
-        sent.iter().all(|s| s.rel_type() == Some("m.replace")),
-        "no new card, no new button"
-    );
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let edits = card_edits(&bench, &card).await;
+    assert_eq!(edits.len(), 2);
+    assert_eq!((edits[1].1.clone(), edits[1].2.clone()), quiet);
+    assert_eq!(bench.answers().await.len(), answers);
+    let history = bench
+        .house
+        .read(|c| store::item_events(c, 1))
+        .await
+        .unwrap();
+    let kinds: Vec<EventType> = history.iter().map(|e| e.kind).collect();
     assert_eq!(
-        file["tasks"]["1"]["card"],
-        json!({"room_id": HOUSE, "event_id": "$card-before"})
+        kinds,
+        [EventType::Created, EventType::Assigned, EventType::Comment]
     );
 }
 
-/// A task created while the homeserver restarts: its card is posted once the server is back,
-/// once, with its buttons, also when the bot restarted meanwhile (before: no card until the
-/// task changed again).
+/// An item reported while the homeserver restarts: its card is posted once the server is back,
+/// once, with its buttons, also when the bot restarted meanwhile.
 #[tokio::test]
 async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
     let bench = houseops_bot().await;
@@ -333,32 +338,21 @@ async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
                 .into_raw_sync()],
         )
         .await;
-    assert!(bench.house.store().read(|s| s.tasks[&1].card.is_none()));
+    let item = bench
+        .house
+        .read(|c| store::item(c, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(item.card.is_none());
     let tried = bench.server.sent().await.len();
     away.set(false);
 
-    // the bot restarts on the same store; the server is back
-    let dir = bench._dir.path();
-    let store = Store::open(dir).await.unwrap();
-    let settings = mxbot_common::settings::Settings::load(
-        dir.join("settings.json"),
-        crate::config::Settings::from_config(&Default::default()),
-    )
-    .await
-    .unwrap();
-    let config = toml::from_str(&format!("room_id = \"{HOUSE}\"")).unwrap();
-    let house = House::new(
-        bench.bot.clone(),
-        store,
-        config,
-        None,
-        settings,
-        fast_outbox(dir),
-    )
-    .await
-    .unwrap();
-    house.cards().deliver().await.unwrap();
-    house.cards().deliver().await.unwrap();
+    // the bot restarts on the same database; the server is back
+    let house = start_house(&bench.bot, bench.dir.path(), None).await;
+    let cards = house.cards().unwrap();
+    cards.deliver().await.unwrap();
+    cards.deliver().await.unwrap();
     let after = bench.server.sent().await[tried..].to_vec();
     let posts: Vec<&str> = after
         .iter()
@@ -366,7 +360,13 @@ async fn a_card_due_while_the_homeserver_is_away_is_posted_once_it_is_back() {
         .map(|s| s.first_line())
         .collect();
     assert_eq!(posts, ["🟠 #1 Fix the tap"]);
-    let card = house.store().read(|s| s.tasks[&1].card.clone().unwrap());
+    let card = house
+        .read(|c| store::item(c, 1))
+        .await
+        .unwrap()
+        .unwrap()
+        .card
+        .unwrap();
     let buttons: Vec<(&str, &str)> = after
         .iter()
         .filter(|s| s.event_type == "m.reaction")
@@ -387,7 +387,7 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
     let own = bench.bot.user_id.to_string();
     let alice = from(HOUSE, ALICE);
 
-    // a task from the house room: its card is the answer
+    // an item from the house room: its card is the answer
     bench
         .deliver(
             HOUSE,
@@ -398,7 +398,7 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
         )
         .await;
     let card = bench.card().await;
-    assert_eq!(bench.task().await, (Status::Open, None));
+    assert_eq!(bench.item().await, (Status::Open, None));
     let before = bench.answers().await.len();
 
     bench
@@ -433,9 +433,9 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
         )
         .await;
     assert_eq!(bench.answers().await.len(), before, "nothing to answer");
-    assert_eq!(bench.task().await, (Status::Open, None));
+    assert_eq!(bench.item().await, (Status::Open, None));
 
-    // ✋ on the card claims it, its redaction gives it back
+    // ✋ on the card takes it, its redaction gives it back
     bench
         .deliver(
             HOUSE,
@@ -445,7 +445,10 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
                 .into_raw_sync()],
         )
         .await;
-    assert_eq!(bench.task().await, (Status::Doing, Some(ALICE.to_owned())));
+    assert_eq!(
+        bench.item().await,
+        (Status::InProgress, Some(ALICE.to_owned()))
+    );
     bench
         .deliver(
             HOUSE,
@@ -455,7 +458,7 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
                 .into_raw_sync()],
         )
         .await;
-    assert_eq!(bench.task().await, (Status::Open, None));
+    assert_eq!(bench.item().await, (Status::Open, None));
 
     // elsewhere taps and redactions count for nothing
     bench
@@ -482,7 +485,10 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
             ],
         )
         .await;
-    assert_eq!(bench.task().await, (Status::Doing, Some(ALICE.to_owned())));
+    assert_eq!(
+        bench.item().await,
+        (Status::InProgress, Some(ALICE.to_owned()))
+    );
 
     // a command elsewhere: from someone in the house room or an admin, not from others
     let before = bench.answers().await;
@@ -522,41 +528,12 @@ async fn what_the_bot_takes_from_matrix_and_what_not() {
         .map(|(room, _)| room.as_str())
         .collect();
     assert_eq!(new, [ELSEWHERE, ADMIN_DM], "help for Alice, the console");
-    assert_eq!(bench.task().await.0, Status::Done);
+    assert_eq!(bench.item().await.0, Status::Done);
     assert_eq!(bench.acknowledged().await, ["$admin-done"]);
-
-    // leaving the house room ends the web sessions, leaving another room does not
-    let token = bench.house.store().new_session(ALICE, Utc::now()).await;
-    let left = |room_id: &str, event: &EventId| {
-        from(room_id, ALICE)
-            .member(&*UserId::parse(ALICE).unwrap())
-            .membership(MembershipState::Leave)
-            .previous(MembershipState::Join)
-            .event_id(event)
-            .into_raw_sync()
-    };
-    bench
-        .deliver(ELSEWHERE, vec![left(ELSEWHERE, event_id!("$left-else"))])
-        .await;
-    assert!(bench
-        .house
-        .store()
-        .session_user(&token, Utc::now())
-        .await
-        .is_some());
-    bench
-        .deliver(HOUSE, vec![left(HOUSE, event_id!("$left-house"))])
-        .await;
-    assert!(bench
-        .house
-        .store()
-        .session_user(&token, Utc::now())
-        .await
-        .is_none());
 }
 
 #[tokio::test]
-async fn a_task_the_server_sends_twice_is_created_once() {
+async fn an_item_the_server_sends_twice_is_reported_once() {
     let bench = houseops_bot().await;
     let asked = || {
         from(HOUSE, ALICE)
@@ -566,89 +543,140 @@ async fn a_task_the_server_sends_twice_is_created_once() {
     };
     bench.deliver(HOUSE, vec![asked()]).await;
     bench.deliver(HOUSE, vec![asked()]).await;
-    assert_eq!(bench.house.store().read(|s| s.tasks.len()), 1);
+    assert_eq!(bench.count().await, 1);
 }
 
-// ── The sign-in link (`!web`) ─────────────────────────────────────────────────
+/// A place tag several rooms fit is asked about, and nothing is reported; `!loc` with one of
+/// them places it; `!web` answers where the website is.
+#[tokio::test]
+async fn an_ambiguous_place_is_asked_about() {
+    let bench = houseops_bot().await;
+    let alice = from(HOUSE, ALICE);
+    bench
+        .deliver(
+            HOUSE,
+            vec![alice
+                .text_msg("!task Leak #kitchen")
+                .event_id(event_id!("$which"))
+                .into_raw_sync()],
+        )
+        .await;
+    assert_eq!(bench.count().await, 0);
+    let answers = bench.answers().await;
+    assert_eq!(answers, [(HOUSE.to_owned(), "🤔 Which place?".to_owned())]);
+    let asked = &bench.server.sent().await[0].content["body"];
+    assert!(
+        asked
+            .as_str()
+            .unwrap()
+            .contains("• 1.01 Kitchen · First floor"),
+        "{asked}"
+    );
 
-/// Alice's direct chat with the bot: in the bot's `m.direct`, the two of them joined.
-const ALICE_DM: &str = "!alice-dm:example.org";
-/// The chat a `createRoom` makes.
-const SECOND: &str = "!second:example.org";
-const LINK: &str = "🔑 Your personal link to the house tasks:";
-const SENT_DIRECTLY: &str = "📬 Sent you a direct message with your link.";
+    bench
+        .deliver(
+            HOUSE,
+            vec![
+                alice
+                    .text_msg("!task Leak")
+                    .event_id(event_id!("$leak"))
+                    .into_raw_sync(),
+                alice
+                    .text_msg("!loc 1 1.01")
+                    .event_id(event_id!("$there"))
+                    .into_raw_sync(),
+                alice
+                    .text_msg("!web")
+                    .event_id(event_id!("$web"))
+                    .into_raw_sync(),
+            ],
+        )
+        .await;
+    let item = bench
+        .house
+        .read(|c| store::item(c, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(item.place.place.as_deref(), Some("1-k"));
+    assert_eq!(bench.acknowledged().await, ["$there"]);
+    assert_eq!(
+        bench.answers().await.last().unwrap().1,
+        "🌐 The house on the web: https://house.example.org"
+    );
+}
 
-/// [`houseops_bot`] with the web app, Alice's direct chat (what the server says of it is the
-/// test's) and a server that makes `SECOND` when the bot creates a room; the pipeline's clock
-/// goes with tokio's (for a test that waits for a retry).
-async fn with_web() -> Bench {
-    let (base, start) = (std::time::SystemTime::now(), tokio::time::Instant::now());
-    let bench = houseops_bot_with(
-        tempfile::tempdir().unwrap(),
-        Some("https://tasks.example.org"),
-        move |inbound| inbound.clock(move || base + start.elapsed()),
-    )
-    .await;
+/// `!assign` to someone: they hear of it in their private chat, nobody in the room; whoever
+/// takes an item themselves is not told.
+#[tokio::test]
+async fn someone_given_an_item_hears_of_it_privately() {
+    let bench = houseops_bot().await;
     bench
         .server
         .admin_dm(&bench.bot, room(ALICE_DM), &UserId::parse(ALICE).unwrap())
         .await;
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::path_regex(r"/createRoom$"))
-        .respond_with(
-            wiremock::ResponseTemplate::new(200).set_body_json(json!({"room_id": SECOND})),
-        )
-        .mount(bench.server.server().server())
-        .await;
-    bench
-}
-
-async fn asked(bench: &Bench, verb: &str, part: &str) -> usize {
-    bench
-        .server
-        .requests_to(part)
-        .await
-        .iter()
-        .filter(|r| r.method.as_str() == verb)
-        .count()
-}
-
-fn web(room_id: &str, event: &EventId) -> Raw<AnySyncTimelineEvent> {
-    from(room_id, ALICE)
-        .text_msg("!web")
-        .event_id(event)
-        .into_raw_sync()
-}
-
-/// `!web` where her direct chat from before the update is private: the link goes there (from
-/// the house room with a note there); no chat is opened, nobody invited, nothing left.
-#[tokio::test]
-async fn a_sign_in_link_goes_into_her_private_chat_and_opens_none() {
-    let bench = with_web().await;
     let _state = bench
         .server
         .private_state(room(ALICE_DM), &UserId::parse(ALICE).unwrap())
         .await;
+    let bob = from(HOUSE, BOB);
     bench
-        .deliver(ALICE_DM, vec![web(ALICE_DM, event_id!("$web-dm"))])
+        .deliver(
+            HOUSE,
+            vec![
+                bob.text_msg("!task Fix the tap")
+                    .event_id(event_id!("$create"))
+                    .into_raw_sync(),
+                bob.text_msg("!assign 1 @alice:example.org")
+                    .event_id(event_id!("$give"))
+                    .into_raw_sync(),
+            ],
+        )
         .await;
+    bench.house.deliver_notices().await.unwrap();
+    bench.house.cards().unwrap().deliver().await.unwrap();
+    let private: Vec<(String, String)> = bench
+        .answers()
+        .await
+        .into_iter()
+        .filter(|(room, _)| room != HOUSE)
+        .collect();
     assert_eq!(
-        bench.answers().await,
-        [(ALICE_DM.to_owned(), LINK.to_owned())]
+        private,
+        [(
+            ALICE_DM.to_owned(),
+            "📌 #1 Fix the tap was given to you.".to_owned()
+        )]
     );
+    assert_eq!(
+        bench.item().await,
+        (Status::InProgress, Some(ALICE.to_owned()))
+    );
+    let waiting = bench.house.read(store::waiting_notices).await.unwrap();
+    assert!(waiting.is_empty());
+
+    // Alice gives it back and takes it again herself: no message to anyone
     bench
-        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-house"))])
+        .deliver(
+            HOUSE,
+            vec![
+                from(HOUSE, ALICE)
+                    .text_msg("!unclaim 1")
+                    .event_id(event_id!("$back"))
+                    .into_raw_sync(),
+                from(HOUSE, ALICE)
+                    .text_msg("!claim 1")
+                    .event_id(event_id!("$mine"))
+                    .into_raw_sync(),
+            ],
+        )
         .await;
-    assert_eq!(
-        bench.answers().await[1..],
-        [
-            (ALICE_DM.to_owned(), LINK.to_owned()),
-            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned())
-        ]
-    );
-    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0);
-    assert_eq!(asked(&bench, "POST", "/invite").await, 0);
-    assert_eq!(asked(&bench, "POST", "/leave").await, 0);
+    assert!(bench
+        .house
+        .read(store::waiting_notices)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 /// The server gives `event` (in `room_id`) out again when asked (a retry fetches it).
@@ -691,46 +719,12 @@ async fn answers_until(bench: &Bench, n: usize) -> Vec<(String, String)> {
     bench.answers().await
 }
 
-/// `!web` while the server cannot say whether her direct chat is private: no chat opened and
-/// the link sent nowhere (before: a new chat, the link there); once the server can say, the link
-/// goes into her chat.
-#[tokio::test]
-async fn a_sign_in_link_while_the_server_cannot_say_whether_her_chat_is_private_waits() {
-    let bench = with_web().await;
-    let down = bench
-        .server
-        .private_state(room(ALICE_DM), &UserId::parse(ALICE).unwrap())
-        .await;
-    down.set(true);
-    let asked_web = web(HOUSE, event_id!("$web-unsure"));
-    serves(&bench, HOUSE, &asked_web).await;
-    bench.deliver(HOUSE, vec![asked_web]).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(
-        asked(&bench, "POST", "/createRoom").await,
-        0,
-        "no chat opened"
-    );
-    assert_eq!(bench.answers().await, [], "the link sent nowhere");
-
-    down.set(false);
-    pass(31).await;
-    assert_eq!(
-        answers_until(&bench, 2).await,
-        [
-            (ALICE_DM.to_owned(), LINK.to_owned()),
-            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned())
-        ]
-    );
-    assert_eq!(asked(&bench, "POST", "/createRoom").await, 0);
-}
-
 /// A command in a direct chat while the server cannot say whether its sender is in the house
-/// room: answered once it can (before: dropped).
+/// room: answered once it can.
 #[tokio::test]
 async fn a_command_while_the_server_cannot_say_whether_she_is_in_the_house_is_answered_later() {
-    let bench = with_web().await;
-    let away = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let bench = houseops_bot().await;
+    let away = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let switch = away.clone();
     wiremock::Mock::given(wiremock::matchers::method("GET"))
         .and(wiremock::matchers::path_regex(
@@ -762,54 +756,12 @@ async fn a_command_while_the_server_cannot_say_whether_she_is_in_the_house_is_an
     assert_eq!(answers[0].0, ELSEWHERE);
 }
 
-/// `!web` twice while she has not joined the chat the first one opened: both links go into that
-/// chat, no second `createRoom`.
-#[tokio::test]
-async fn two_sign_in_links_before_she_joins_go_into_one_chat() {
-    let bench = with_web().await;
-    // her old chat is not encrypted (the server says so): the first `!web` opens a new one
-    bench
-        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-first"))])
-        .await;
-    assert_eq!(asked(&bench, "POST", "/createRoom").await, 1);
-    // the sync brings the new chat as her direct chat; she is invited, not joined
-    bench
-        .server
-        .direct(&bench.bot, room(SECOND), &UserId::parse(ALICE).unwrap())
-        .await;
-    wiremock::Mock::given(wiremock::matchers::method("GET"))
-        .and(wiremock::matchers::path(format!(
-            "/_matrix/client/v3/rooms/{SECOND}/state"
-        )))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!([
-            {"type": "m.room.member", "state_key": mxbot_common::testing::BOT_USER,
-             "sender": mxbot_common::testing::BOT_USER, "content": {"membership": "join"},
-             "event_id": "$m-bot", "origin_server_ts": 0},
-            {"type": "m.room.member", "state_key": ALICE,
-             "sender": mxbot_common::testing::BOT_USER, "content": {"membership": "invite"},
-             "event_id": "$m-alice", "origin_server_ts": 0},
-            {"type": "m.room.encryption", "state_key": "", "sender": mxbot_common::testing::BOT_USER,
-             "content": {"algorithm": "m.megolm.v1.aes-sha2"}, "event_id": "$enc",
-             "origin_server_ts": 0},
-        ])))
-        .with_priority(1)
-        .mount(bench.server.server().server())
-        .await;
-    bench
-        .deliver(HOUSE, vec![web(HOUSE, event_id!("$web-second"))])
-        .await;
-    assert_eq!(
-        asked(&bench, "POST", "/createRoom").await,
-        1,
-        "no second chat"
-    );
-    assert_eq!(
-        bench.answers().await,
-        [
-            (SECOND.to_owned(), LINK.to_owned()),
-            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned()),
-            (SECOND.to_owned(), LINK.to_owned()),
-            (HOUSE.to_owned(), SENT_DIRECTLY.to_owned()),
-        ]
-    );
+/// The building's model is what the house knows of places (also after a restart).
+#[test]
+fn the_test_building_validates() {
+    let model = house_plan::parse(crate::places::tests::MODEL).unwrap();
+    assert!(house_plan::validate(&model)
+        .iter()
+        .all(|i| i.severity != house_plan::Severity::Error));
+    let _ = Places::from_model(model);
 }

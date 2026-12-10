@@ -1,14 +1,10 @@
 //! What houseops-bot sends: every message it posts, built in one place.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use mxbot_common::{
     format::{Message, Text},
-    matrix_sdk::ruma::{
-        events::room::message::{OriginalSyncRoomMessageEvent, Relation},
-        EventId, OwnedUserId,
-    },
-    media::{Attachment, Mime},
+    matrix_sdk::ruma::events::room::message::{OriginalSyncRoomMessageEvent, Relation},
 };
 
 /// A task's card; `ping_room`: an urgent one that says `@room`.
@@ -25,29 +21,6 @@ pub fn card_content(plain: String, html: String) -> Message {
     Message::html(plain, html)
 }
 
-/// A photo from the web in the thread of the card `card`, as `Room::send_attachment` with a
-/// thread reply sent it.
-pub fn photo(file_name: &str, mime: Mime, data: Vec<u8>, card: &EventId) -> Message {
-    let file = Attachment::new(file_name, mime, data).playable();
-    Message::file(Arc::new(file)).thread_fallback(card, card)
-}
-
-/// A short note in the thread of the card `root`. `text` may contain MXIDs (shown with
-/// `names`); only those in `notify` are notified.
-pub fn thread_note(
-    text: &str,
-    names: &HashMap<String, String>,
-    notify: &[String],
-    root: &EventId,
-) -> Message {
-    let notify = notify
-        .iter()
-        .filter_map(|u| OwnedUserId::try_from(u.as_str()).ok());
-    Message::text(Text::new().trusted_markup(text).names(names))
-        .notify_only(notify)
-        .thread_reply(root, root)
-}
-
 /// The daily check-in: the assignees named in it are notified. That is the point.
 pub fn digest(text: &str, names: &HashMap<String, String>) -> Message {
     Message::text(Text::new().trusted_markup(text).names(names))
@@ -58,7 +31,7 @@ pub fn weekly(text: &str, names: &HashMap<String, String>) -> Message {
     Message::text(Text::new().trusted_markup(text).names(names)).quiet()
 }
 
-/// A direct message (the web link).
+/// A direct message (an item given to someone, one they look after).
 pub fn direct(text: String) -> Message {
     Message::plain(text)
 }
@@ -76,7 +49,7 @@ pub fn reply(ev: &OriginalSyncRoomMessageEvent, plain: String, html: String) -> 
 mod tests {
     use serde_json::{json, Value};
 
-    use mxbot_common::format::Notify;
+    use mxbot_common::{format::Notify, matrix_sdk::ruma::EventId};
 
     use super::*;
 
@@ -148,38 +121,9 @@ mod tests {
     }
 
     #[test]
-    fn what_notes_digests_and_answers_send() {
+    fn what_digests_and_answers_send() {
         let names = HashMap::from([("@bob:example.org".to_owned(), "Bob".to_owned())]);
         let pill = r#"<a href="https://matrix.to/#/@bob:example.org">Bob</a>"#;
-        let mut note = html(
-            "👋 Bob, Ann assigned this to you.",
-            &format!("👋 {pill}, Ann assigned this to you."),
-        );
-        note["m.mentions"] = json!({"user_ids": ["@bob:example.org"]});
-        note["m.relates_to"] = json!({"rel_type": "m.thread", "event_id": "$card:example.org",
-                                      "m.in_reply_to": {"event_id": "$card:example.org"}});
-        assert_eq!(
-            sent(thread_note(
-                "👋 @bob:example.org, Ann assigned this to you.",
-                &names,
-                &["@bob:example.org".to_owned()],
-                event("$card:example.org")
-            )),
-            note
-        );
-        let mut web = html("🌐 Ann closed it", "🌐 Ann closed it");
-        web = json!({"msgtype": "m.text", "body": web["body"], "m.mentions": {}});
-        web["m.relates_to"] = note["m.relates_to"].clone();
-        assert_eq!(
-            sent(thread_note(
-                "🌐 Ann closed it",
-                &names,
-                &[],
-                event("$card:example.org")
-            )),
-            web
-        );
-
         let mut digest_json = html("⏰ Bob #1", &format!("⏰ {pill} #1"));
         digest_json["m.mentions"] = json!({"user_ids": ["@bob:example.org"]});
         assert_eq!(sent(digest("⏰ @bob:example.org #1", &names)), digest_json);
@@ -213,24 +157,6 @@ mod tests {
         assert_eq!(
             sent(reply(&in_thread, "ok".into(), "<b>ok</b>".into())),
             threaded
-        );
-    }
-
-    #[test]
-    fn what_a_photo_from_the_web_sends() {
-        use mxbot_common::matrix_sdk::ruma::{events::room::MediaSource, OwnedMxcUri};
-        let source = MediaSource::Plain(OwnedMxcUri::from("mxc://example.org/p"));
-        let card = event("$card:example.org");
-        let message = photo("p.jpg", "image/jpeg".parse().unwrap(), vec![0; 4], card);
-        // as send_attachment with a thread reply sent it; `info.size` and `m.mentions` added
-        assert_eq!(
-            message.to_json(Some(source)),
-            json!({"msgtype": "m.image", "body": "p.jpg", "url": "mxc://example.org/p",
-                   "info": {"mimetype": "image/jpeg", "size": 4},
-                   "m.relates_to": {"rel_type": "m.thread", "event_id": "$card:example.org",
-                                    "is_falling_back": true,
-                                    "m.in_reply_to": {"event_id": "$card:example.org"}},
-                   "m.mentions": {}})
         );
     }
 }

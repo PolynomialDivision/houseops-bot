@@ -13,3 +13,17 @@ target/
 .venv/
 .build-logs/
 .git/
+
+# Not needed to build the bot, and never in the image: the floor-plan editor (but its
+# renderer, which the website serves), the docs, pictures, building models and other JSON
+plan-editor/*
+!plan-editor/plan-core.js
+docs/
+testdata/
+**/*.json
+**/*.png
+**/*.jpg
+**/*.jpeg
+**/*.webp
+**/*.gif
+**/*.pdf

@@ -152,7 +152,8 @@
           "id": "c-a03",
           "stack": "a03",
           "section": "a",
-          "name": "",
+          "number": "C.01",
+          "name": "Storage",
           "kind": "storage",
           "outline": [
             "v001",
@@ -171,7 +172,8 @@
           "id": "c-a04",
           "stack": "a04",
           "section": "a",
-          "name": "",
+          "number": "C.02",
+          "name": "Storage",
           "kind": "storage",
           "outline": [
             "v002",
@@ -190,7 +192,8 @@
           "id": "c-a05",
           "stack": "a05",
           "section": "a",
-          "name": "",
+          "number": "C.03",
+          "name": "Storage",
           "kind": "storage",
           "outline": [
             "v004",
@@ -228,7 +231,8 @@
           "id": "c-a07",
           "stack": "a07",
           "section": "a",
-          "name": "",
+          "number": "C.04",
+          "name": "Storage",
           "kind": "storage",
           "outline": [
             "v007",
@@ -249,6 +253,7 @@
           "id": "c-a08",
           "stack": "a08",
           "section": "a",
+          "number": "C.05",
           "name": "Coal cellar",
           "kind": "storage",
           "outline": [
@@ -556,6 +561,7 @@
           "id": "0-a03",
           "stack": "a03",
           "section": "a",
+          "number": "0.01",
           "name": "Shop",
           "kind": "shop",
           "outline": [
@@ -578,6 +584,7 @@
           "id": "0-a05",
           "stack": "a05",
           "section": "a",
+          "number": "0.02",
           "name": "Workshop",
           "kind": "room",
           "outline": [
@@ -599,6 +606,7 @@
           "id": "0-a06",
           "stack": "a06",
           "section": "a",
+          "number": "0.03",
           "name": "WC",
           "kind": "bath",
           "outline": [
@@ -617,6 +625,7 @@
           "id": "0-a07",
           "stack": "a07",
           "section": "a",
+          "number": "0.04",
           "name": "Back room",
           "kind": "storage",
           "outline": [
@@ -677,7 +686,8 @@
           "id": "0-b03",
           "stack": "b03",
           "section": "b",
-          "name": "",
+          "number": "0.05",
+          "name": "Bike room",
           "kind": "storage",
           "outline": [
             "v016",
@@ -695,7 +705,8 @@
           "id": "0-b04",
           "stack": "b04",
           "section": "b",
-          "name": "",
+          "number": "0.06",
+          "name": "Bins",
           "kind": "storage",
           "outline": [
             "v018",
@@ -713,6 +724,7 @@
           "id": "0-b05",
           "stack": "b05",
           "section": "b",
+          "number": "0.07",
           "name": "Studio",
           "kind": "room",
           "outline": [
@@ -1164,6 +1176,7 @@
           "id": "1-a03",
           "stack": "a03",
           "section": "a",
+          "number": "1.01",
           "name": "Living room",
           "kind": "room",
           "outline": [
@@ -1183,6 +1196,7 @@
           "id": "1-a04",
           "stack": "a04",
           "section": "a",
+          "number": "1.02",
           "name": "Bedroom",
           "kind": "room",
           "outline": [
@@ -1202,6 +1216,7 @@
           "id": "1-a05",
           "stack": "a05",
           "section": "a",
+          "number": "1.03",
           "name": "Kitchen",
           "kind": "kitchen",
           "outline": [
@@ -1223,6 +1238,7 @@
           "id": "1-a06",
           "stack": "a06",
           "section": "a",
+          "number": "1.04",
           "name": "Bath",
           "kind": "bath",
           "outline": [
@@ -1241,6 +1257,7 @@
           "id": "1-a07",
           "stack": "a07",
           "section": "a",
+          "number": "1.05",
           "name": "Room",
           "kind": "room",
           "outline": [
@@ -1301,6 +1318,7 @@
           "id": "1-b03",
           "stack": "b03",
           "section": "b",
+          "number": "1.06",
           "name": "Small room",
           "kind": "room",
           "outline": [
@@ -1319,7 +1337,8 @@
           "id": "1-b04",
           "stack": "b04",
           "section": "b",
-          "name": "",
+          "number": "1.07",
+          "name": "Study",
           "kind": "room",
           "outline": [
             "v018",
@@ -1337,6 +1356,7 @@
           "id": "1-b05",
           "stack": "b05",
           "section": "b",
+          "number": "1.08",
           "name": "Bath",
           "kind": "bath",
           "outline": [
@@ -1789,6 +1809,7 @@
           "id": "2-a03",
           "stack": "a03",
           "section": "a",
+          "number": "2.01",
           "name": "Living room",
           "kind": "room",
           "outline": [
@@ -1808,6 +1829,7 @@
           "id": "2-a04",
           "stack": "a04",
           "section": "a",
+          "number": "2.02",
           "name": "Bedroom",
           "kind": "room",
           "outline": [
@@ -1827,6 +1849,7 @@
           "id": "2-a05",
           "stack": "a05",
           "section": "a",
+          "number": "2.03",
           "name": "Kitchen",
           "kind": "kitchen",
           "outline": [
@@ -1848,6 +1871,7 @@
           "id": "2-a06",
           "stack": "a06",
           "section": "a",
+          "number": "2.04",
           "name": "Bath",
           "kind": "bath",
           "outline": [
@@ -1866,6 +1890,7 @@
           "id": "2-a07",
           "stack": "a07",
           "section": "a",
+          "number": "2.05",
           "name": "Room",
           "kind": "room",
           "outline": [
@@ -1885,6 +1910,7 @@
           "id": "2-a09",
           "stack": "a09",
           "section": "a",
+          "number": "2.06",
           "name": "Box room",
           "kind": "room",
           "outline": [
@@ -1943,6 +1969,7 @@
           "id": "2-b03",
           "stack": "b03",
           "section": "b",
+          "number": "2.07",
           "name": "Small room",
           "kind": "room",
           "outline": [
@@ -1961,6 +1988,7 @@
           "id": "2-b04",
           "stack": "b04",
           "section": "b",
+          "number": "2.08",
           "name": "Room",
           "kind": "room",
           "outline": [
@@ -2259,11 +2287,474 @@
           "note": ""
         }
       ]
+    },
+    {
+      "id": "3",
+      "name": "Attic",
+      "level": 3,
+      "status": "draft",
+      "note": "",
+      "underlays": [],
+      "vertices": {
+        "v001": [
+          0,
+          0
+        ],
+        "v002": [
+          5,
+          0
+        ],
+        "v003": [
+          12,
+          0
+        ],
+        "v004": [
+          0,
+          4
+        ],
+        "v005": [
+          3,
+          4
+        ],
+        "v006": [
+          5,
+          4
+        ],
+        "v007": [
+          9,
+          4
+        ],
+        "v008": [
+          12,
+          4
+        ],
+        "v009": [
+          3,
+          6
+        ],
+        "v010": [
+          5,
+          6
+        ],
+        "v011": [
+          7,
+          6
+        ],
+        "v012": [
+          9,
+          6
+        ],
+        "v013": [
+          7,
+          8
+        ],
+        "v014": [
+          9,
+          8
+        ],
+        "v015": [
+          0,
+          10
+        ],
+        "v016": [
+          3,
+          10
+        ],
+        "v017": [
+          5,
+          10
+        ],
+        "v018": [
+          7,
+          10
+        ],
+        "v019": [
+          9,
+          10
+        ],
+        "v020": [
+          12,
+          10
+        ],
+        "v033": [
+          12,
+          8
+        ]
+      },
+      "rooms": [
+        {
+          "id": "3-a01",
+          "stack": "a01",
+          "section": "a",
+          "name": "",
+          "kind": "stairs",
+          "outline": [
+            "v010",
+            "v011",
+            "v013",
+            "v018",
+            "v017"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a02",
+          "stack": "a02",
+          "section": "a",
+          "name": "Attic landing",
+          "kind": "hall",
+          "outline": [
+            "v005",
+            "v006",
+            "v007",
+            "v012",
+            "v011",
+            "v010",
+            "v009"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a03",
+          "stack": "a03",
+          "section": "a",
+          "number": "3.01",
+          "name": "Drying loft",
+          "kind": "storage",
+          "outline": [
+            "v001",
+            "v002",
+            "v006",
+            "v005",
+            "v004"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a04",
+          "stack": "a04",
+          "section": "a",
+          "number": "3.02",
+          "name": "Guest room",
+          "kind": "room",
+          "outline": [
+            "v002",
+            "v003",
+            "v008",
+            "v007",
+            "v006"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "confirmed",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a05",
+          "stack": "a05",
+          "section": "a",
+          "number": "3.03",
+          "name": "Tea kitchen",
+          "kind": "kitchen",
+          "outline": [
+            "v004",
+            "v005",
+            "v009",
+            "v010",
+            "v017",
+            "v016",
+            "v015"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a06",
+          "stack": "a06",
+          "section": "a",
+          "number": "3.04",
+          "name": "Shower",
+          "kind": "bath",
+          "outline": [
+            "v011",
+            "v012",
+            "v014",
+            "v013"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "unknown",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a07",
+          "stack": "a07",
+          "section": "a",
+          "number": "3.05",
+          "name": "Workroom",
+          "kind": "room",
+          "outline": [
+            "v007",
+            "v008",
+            "v033",
+            "v014",
+            "v012"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "historic",
+          "note": ""
+        },
+        {
+          "id": "3-a09",
+          "stack": "a09",
+          "section": "a",
+          "number": "3.06",
+          "name": "Loft storage",
+          "kind": "room",
+          "outline": [
+            "v033",
+            "v020",
+            "v019",
+            "v018",
+            "v013",
+            "v014"
+          ],
+          "private": false,
+          "state": "existing",
+          "confidence": "probable",
+          "source": "user",
+          "note": ""
+        }
+      ],
+      "edges": {
+        "v004|v005": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v005|v006": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v005|v009": {
+          "type": "open"
+        },
+        "v006|v007": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v007|v008": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v010|v017": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v011|v013": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v013|v018": {
+          "type": "bearing",
+          "confidence": "probable"
+        },
+        "v014|v033": {
+          "type": "partition",
+          "confidence": "unknown"
+        }
+      },
+      "openings": [
+        {
+          "id": "3-o01",
+          "type": "door",
+          "at": [
+            4,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o02",
+          "type": "door",
+          "at": [
+            7.5,
+            4
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o03",
+          "type": "door",
+          "at": [
+            8,
+            6
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o04",
+          "type": "door",
+          "at": [
+            9,
+            5
+          ],
+          "width": 0.9,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o05",
+          "type": "passage",
+          "at": [
+            6,
+            6
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o06",
+          "type": "window",
+          "at": [
+            1.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o07",
+          "type": "window",
+          "at": [
+            3.5,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o08",
+          "type": "window",
+          "at": [
+            7,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o09",
+          "type": "window",
+          "at": [
+            10,
+            0
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o10",
+          "type": "window",
+          "at": [
+            12,
+            6
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o11",
+          "type": "window",
+          "at": [
+            0,
+            7
+          ],
+          "width": 1,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o12",
+          "type": "passage",
+          "at": [
+            6,
+            10
+          ],
+          "width": 1.2,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o21",
+          "type": "window",
+          "at": [
+            12,
+            9
+          ],
+          "width": 0.8,
+          "confidence": "probable",
+          "note": ""
+        },
+        {
+          "id": "3-o22",
+          "type": "door",
+          "at": [
+            8,
+            8
+          ],
+          "width": 0.8,
+          "confidence": "unknown",
+          "note": ""
+        }
+      ]
     }
   ],
   "retired": [
     "0-a04",
-    "2-b05"
+    "2-b05",
+    "3-b01",
+    "3-b02",
+    "3-b03",
+    "3-b04",
+    "3-o13",
+    "3-o14",
+    "3-o15",
+    "3-o16",
+    "3-o17",
+    "3-o18",
+    "3-o19",
+    "3-o20"
   ],
   "history": [
     {
@@ -2277,6 +2768,20 @@
       ],
       "args": {},
       "note": "Fictional demo building, typed in by hand."
+    },
+    {
+      "at": "2026-12-10T12:00:00Z",
+      "op": "copyFloor",
+      "floors": [
+        "3"
+      ],
+      "args": {
+        "from": "2",
+        "id": "3",
+        "level": 3,
+        "name": "Attic"
+      },
+      "note": "Demo: an attic (front house only), room numbers, names for unnamed rooms."
     }
   ]
 }

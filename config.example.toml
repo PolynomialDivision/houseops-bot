@@ -1,58 +1,84 @@
-# houseops-bot: shared tasks for a communal house.
-# Copy to config.toml and fill in the [matrix] and [house] sections.
+# houseops-bot: the building's damage, faults, repairs, tasks and maintenance, for a communal
+# house. Copy to config.toml and fill in the [matrix] and [house] sections.
 
 [house]
-# The house room: task cards are posted here and tasks are created here.
+# The house room: item cards are posted here and items are reported here.
 # Invite the bot to this room.
 room_id = "!yourhouseroom:matrix.org"
-# Shown as the web app's title.
+# Shown as the website's title.
 name = "Our House"
-# Suggested places (#kitchen in quick-add, chips in the web app). Anything
-# else typed as #roof_terrace becomes a new place ("Roof terrace").
-locations = ["Kitchen", "Bathroom", "Living room", "Hallway", "Garden", "Basement"]
+# Places in words, for a house without a building model (#cellar in quick-add). Anything
+# else typed as #roof_terrace stays words too ("Roof terrace").
+locations = ["Kitchen", "Bathroom", "Living room", "Hallway", "Garden", "Cellar"]
 # The house's time zone: when the check-in and the summary go out, what "today" is.
 # Without it: the TZ variable, else Europe/Berlin.
 # timezone = "Europe/Berlin"
+# The kind of an item reported without one (else the first kind).
+default_kind = "task"
 
-# Kinds of tasks. `key` is what #tags match (the label works too).
-# Omit the whole list to get these defaults.
-[[house.categories]]
+# Kinds of items. `key` is what #tags match (the labels work too). Omit the whole list to
+# get these defaults.
+[[house.kinds]]
+key = "damage"
+label = "Damage"
+label_de = "Schaden"
+emoji = "💥"
+[[house.kinds]]
+key = "fault"
+label = "Fault"
+label_de = "Störung"
+emoji = "⚠️"
+[[house.kinds]]
 key = "repair"
 label = "Repair"
+label_de = "Reparatur"
 emoji = "🔧"
-[[house.categories]]
-key = "cleaning"
-label = "Cleaning"
-emoji = "🧽"
-[[house.categories]]
-key = "shopping"
-label = "Shopping"
-emoji = "🛒"
-[[house.categories]]
-key = "garden"
-label = "Garden"
-emoji = "🌱"
-[[house.categories]]
-key = "admin"
-label = "Admin"
-emoji = "📄"
-[[house.categories]]
-key = "other"
-label = "Other"
-emoji = "📌"
+[[house.kinds]]
+key = "task"
+label = "Task"
+label_de = "Aufgabe"
+emoji = "📋"
+[[house.kinds]]
+key = "maintenance"
+label = "Maintenance"
+label_de = "Wartung"
+emoji = "🛠️"
 
 [web]
-# Mobile web app. Put it behind your reverse proxy with HTTPS; people get a
-# personal sign-in link by sending !web to the bot. Omit [web] to disable it.
+# The website, behind the house's reverse proxy with forward auth: the proxy signs people
+# in, passes X-House-Uid, X-House-User, X-House-Groups, X-House-Name (X-House-Email) and its
+# secret in X-HouseOps-Proxy-Secret; the bot reads that secret from HOUSEOPS_PROXY_SECRET
+# (at least 32 characters). Omit [web] to switch the website off.
 bind_addr = "0.0.0.0:8093"
 public_url = "https://house.example.org"
+# Groups whose members may use it: a list, or "all" (everyone the proxy lets in). Required.
+allowed_groups = ["residents"]
+# Groups whose members are the website's admins: devices, maintenance plans, who looks
+# after what, settings, QR codes, deleting items.
+admin_groups = ["house-admins"]
+# The house's start page in the page's bar; without it public_url's parent domain.
+# home_url = "https://example.org/"
+# home_name = "Example"
+
+# The building model (house-plan/1, made with plan-editor/), read at the start from a
+# read-only volume: places are its floors and rooms, the website shows floor plans. A model
+# that does not validate stops the start. Without it places are words.
+# [building]
+# model = "/app/building/building.json"
+
+# The house directory: people, their Matrix accounts, the working groups (responsibilities
+# for a group, !group). The token comes from DIRECTORY_TOKEN. Without it people are their
+# Matrix accounts and there are no groups.
+# [directory]
+# url = "http://house-directory:8080"
+# refresh_minutes = 15
 
 [reminders]
 # Defaults for runtime settings. Admins can change them in a direct chat:
 #   !admin set digest_time 08:30   ·   !admin settings
-# Daily check-in, posted only when something needs attention: overdue tasks,
-# urgent tasks nobody took, and claimed tasks without news for stale_days.
-# A task is mentioned at most every 3 days.
+# Daily check-in, posted only when something needs attention: overdue items, urgent items
+# nobody took, maintenance that is due, and taken items without news for stale_days.
+# An item is mentioned at most every 3 days.
 digest_enabled = true
 digest_time = "09:00"
 stale_days = 7
@@ -60,7 +86,7 @@ stale_days = 7
 weekly_enabled = true
 weekly_day = "sunday"
 weekly_time = "18:00"
-# Notify the whole room (@room) when an urgent task is created.
+# Notify the whole room (@room) when an urgent item is reported.
 urgent_pings_room = true
 
 [matrix]

@@ -1,13 +1,13 @@
 //! Matrix side: commands, thread replies, photos and reactions.
 //!
 //! Conventions that keep the house room calm:
-//! * the card itself is the confirmation for new tasks and is edited in
-//!   place instead of answered;
+//! * the card itself is the confirmation for a new item and is edited in place instead of
+//!   answered;
 //! * a command that worked gets a 👍 reaction, not a reply;
-//! * plain replies in a task's thread are comments, photos there are
-//!   attachments: nothing to learn.
+//! * plain replies in an item's thread are comments, photos there are its photos: nothing to
+//!   learn;
+//! * someone given an item hears of it in their private chat, not in the room.
 
-use chrono::Utc;
 use mxbot_common::{
     dispatch::{
         Call, Command as Called, Event, InboundBuilder, Kind, Member, Outcome, Reaction, Redaction,
@@ -25,20 +25,18 @@ use mxbot_common::{
         },
         Room,
     },
-    private::{self, Membership, Opened, Privacy},
+    private::{self, Membership},
     send,
 };
 use tracing::{error, info, warn};
 
 use crate::{
-    house::{House, Origin},
-    model::{Change, ClaimReaction, Status, TaskId},
-    parse::{self, Action, Command, Tag},
-    render,
+    domain::{Draft, ItemChange, ItemId, Problem, Status},
+    house::{House, MAX_PHOTO_BYTES},
+    parse::{self, Action, Command},
+    render::{self, ListFilter},
+    store::{self, ItemFilter},
 };
-
-/// Largest photo taken over from Matrix (bytes).
-const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 
 /// What the bot receives (the admin console runs in the pipeline): messages in the house room,
 /// and in a direct chat from someone who is in the house room right now (asked of the server)
@@ -63,8 +61,14 @@ pub fn inbound(house: &House) -> InboundBuilder {
                 if event.room.room_id() == house.room_id() {
                     return true;
                 }
-                matches!(kind, Kind::Message | Kind::Command)
-                    && sender_in_house(&house, &event).await != Membership::NotJoined
+                match kind {
+                    Kind::Message | Kind::Command => {
+                        sender_in_house(&house, &event).await != Membership::NotJoined
+                    }
+                    // someone joining the private chat the bot keeps for them
+                    Kind::Member => true,
+                    _ => false,
+                }
             }
         }))
         .on_command(move |event: Event, called: Called| {
@@ -107,15 +111,13 @@ pub fn inbound(house: &House) -> InboundBuilder {
             let house = reactions.clone();
             async move { on_reaction(&house, &event, &reaction).await }
         })
-        .on_member(move |_: Event, member: Member| {
-            // Leaving (or being removed from) the house room ends every web sign-in of that
-            // person.
+        .on_member(move |event: Event, member: Member| {
+            // someone joined the private chat the bot opened for them: it is theirs now
             let house = members.clone();
             async move {
-                if member.gone() {
-                    let n = house.store().revoke_sessions(member.user.as_str()).await;
-                    if n > 0 {
-                        info!("Ended {n} web session(s) of someone who left the house room");
+                if let Some(chats) = house.chats() {
+                    if let Err(e) = chats.joined(&event.room, &member).await {
+                        warn!("A member event in {}: {e:#}", event.room.room_id());
                     }
                 }
             }
@@ -148,14 +150,16 @@ async fn not_now(house: &House, event: &Event) -> Option<Outcome> {
     }
 }
 
-/// The task whose thread `ev` is in, if any.
-async fn thread_task(house: &House, ev: &OriginalSyncRoomMessageEvent) -> Option<TaskId> {
+/// The item whose thread `ev` is in, if any.
+async fn thread_item(
+    house: &House,
+    ev: &OriginalSyncRoomMessageEvent,
+) -> anyhow::Result<Option<ItemId>> {
     let Some(Relation::Thread(thread)) = &ev.content.relates_to else {
-        return None;
+        return Ok(None);
     };
-    house
-        .store()
-        .read(|state| state.task_by_card(thread.event_id.as_str()))
+    let root = thread.event_id.to_string();
+    house.read(move |c| store::item_by_card(c, &root)).await
 }
 
 async fn remember_sender(house: &House, room: &Room, sender: &OwnedUserId) {
@@ -164,10 +168,13 @@ async fn remember_sender(house: &House, room: &Room, sender: &OwnedUserId) {
             .display_name()
             .and_then(format::sanitize_display_name)
         {
-            house
-                .store()
-                .remember_names([(sender.to_string(), name)])
-                .await;
+            let user = sender.to_string();
+            if let Err(e) = house
+                .read(move |c| store::remember_name(c, &user, &name))
+                .await
+            {
+                warn!("Keeping a name: {e:#}");
+            }
         }
     }
 }
@@ -186,7 +193,7 @@ async fn on_message(
         remember_sender(house, room, &ev.sender).await;
     }
     let thread = if in_house {
-        thread_task(house, ev).await
+        thread_item(house, ev).await?
     } else {
         None
     };
@@ -202,54 +209,29 @@ async fn on_message(
             if !in_house {
                 return Ok(Outcome::Done);
             }
-            let name = img.filename().to_owned();
-            let caption = img.caption().map(str::to_owned);
-            return on_media(
-                house,
-                room,
-                ev,
-                thread,
-                img.source.clone(),
-                &name,
-                image_mime(img),
-                caption,
-            )
-            .await
-            .map(|()| Outcome::Done);
-        }
-        MessageType::File(file) => {
-            if !in_house {
-                return Ok(Outcome::Done);
-            }
-            let mime = file
+            let mime = img
                 .info
                 .as_ref()
                 .and_then(|i| i.mimetype.clone())
-                .unwrap_or_else(|| "application/octet-stream".to_owned());
-            let name = file.filename().to_owned();
-            let caption = file.caption().map(str::to_owned);
-            return on_media(
-                house,
-                room,
-                ev,
-                thread,
-                file.source.clone(),
-                &name,
+                .unwrap_or_else(|| "image/jpeg".to_owned());
+            let photo = Media {
+                source: img.source.clone(),
+                file_name: img.filename().to_owned(),
                 mime,
-                caption,
-            )
-            .await
-            .map(|()| Outcome::Done);
+                caption: img.caption().map(str::to_owned),
+            };
+            on_media(house, room, ev, thread, photo).await?;
+            return Ok(Outcome::Done);
         }
         _ => return Ok(Outcome::Done),
     };
 
     let Some(command) = command else {
-        // Anything else said in a task's thread is a comment on it.
+        // Anything else said in an item's thread is a comment on it.
         if let Some(id) = thread {
             let text = strip_reply_fallback(body);
             house
-                .change(id, sender, vec![Change::Comment(text)], Origin::Matrix)
+                .change(id, sender, vec![ItemChange::Comment(text)])
                 .await?;
         }
         return Ok(Outcome::Done);
@@ -259,48 +241,72 @@ async fn on_message(
         Command::Create(text) => {
             if !in_house {
                 reply(
-                    house,
                     room,
                     ev,
-                    "🏠 Create tasks in the house room, so everyone sees them.",
+                    "🏠 Report things in the house room, so everyone sees them.",
                 )
                 .await;
                 return Ok(Outcome::Done);
             }
-            match parse::parse_draft(&text, house.config()) {
-                Some(draft) => {
-                    house.create(draft, sender).await;
-                }
-                None => {
-                    reply(
-                        house,
-                        room,
-                        ev,
-                        "🤔 What needs doing?\n💡 e.g. !task Fix the kitchen tap #kitchen",
-                    )
-                    .await
-                }
-            }
+            create(house, room, ev, &text).await?;
         }
         Command::List(filter) => {
-            let (plain, html) = house.store().read(|state| {
-                render::list(state, house.config(), filter, sender, house.public_url())
-            });
+            let viewer = sender.to_owned();
+            let items = house
+                .read(move |c| {
+                    store::items(
+                        c,
+                        &match filter {
+                            ListFilter::Open => ItemFilter::default(),
+                            ListFilter::Mine => ItemFilter {
+                                assignee: Some(viewer),
+                                ..Default::default()
+                            },
+                            ListFilter::Done => ItemFilter {
+                                open: Some(false),
+                                limit: Some(30),
+                                ..Default::default()
+                            },
+                        },
+                    )
+                })
+                .await?;
+            let names = house.names().await?;
+            let (plain, html) = render::list(&items, filter, &house.ctx(&names));
+            reply_html(room, ev, plain, html).await;
+        }
+        Command::Devices => {
+            let devices = house.read(|c| store::devices(c, false)).await?;
+            let names = house.names().await?;
+            let (plain, html) = render::devices(&devices, &house.ctx(&names));
+            reply_html(room, ev, plain, html).await;
+        }
+        Command::Plans => {
+            let plans = house.read(|c| store::plans(c, false)).await?;
+            let names = house.names().await?;
+            let (plain, html) = render::plans(&plans, &house.ctx(&names));
             reply_html(room, ev, plain, html).await;
         }
         Command::Help => {
             let (plain, html) = render::help(house.public_url());
             reply_html(room, ev, plain, html).await;
         }
-        Command::Usage(text) => reply(house, room, ev, &format!("💡 Usage: {text}")).await,
-        Command::Web { logout } => return Ok(web_link(house, room, ev, logout).await),
+        Command::Usage(text) => reply(room, ev, &format!("💡 Usage: {text}")).await,
+        Command::Web => {
+            let text = match house.public_url() {
+                Some(url) => {
+                    format!("🌐 The house on the web: {url}\n🔑 Sign in with your house login.")
+                }
+                None => "🌐 The website is not set up for this house.".to_owned(),
+            };
+            reply(room, ev, &text).await;
+        }
         Command::Act { id, action } => {
             let Some(id) = id.or(thread) else {
                 reply(
-                    house,
                     room,
                     ev,
-                    "🤔 Which task?\n💡 Add its number (!done 12) or reply in its thread.",
+                    "🤔 Which one?\n💡 Add its number (!done 12) or reply in its thread.",
                 )
                 .await;
                 return Ok(Outcome::Done);
@@ -311,8 +317,78 @@ async fn on_message(
     Ok(Outcome::Done)
 }
 
-/// Replies quote the original in their plain body ("> <@a:x> …"); a comment
-/// is only the new text.
+/// `!task …`: the item, its card the answer; a place several rooms fit is asked about.
+async fn create(
+    house: &House,
+    room: &Room,
+    ev: &OriginalSyncRoomMessageEvent,
+    text: &str,
+) -> anyhow::Result<Option<ItemId>> {
+    let Some(draft) = draft_from(house, room, ev, text).await else {
+        return Ok(None);
+    };
+    match house.create(draft, ev.sender.as_str()).await {
+        Ok(item) => Ok(Some(item.id)),
+        Err(e) => match e.downcast_ref::<Problem>() {
+            Some(problem) => {
+                reply(room, ev, &format!("🤔 {problem}")).await;
+                Ok(None)
+            }
+            None => Err(e),
+        },
+    }
+}
+
+/// Quick-add text as a draft; `None` (answered) when there is no title or the place is
+/// ambiguous.
+async fn draft_from(
+    house: &House,
+    room: &Room,
+    ev: &OriginalSyncRoomMessageEvent,
+    text: &str,
+) -> Option<Draft> {
+    let Some(quick) = parse::parse_quick(text, house.config()) else {
+        reply(
+            room,
+            ev,
+            "🤔 What needs doing?\n💡 e.g. !task Water under the sink #kitchen #damage",
+        )
+        .await;
+        return None;
+    };
+    let place = match quick.place.as_deref() {
+        None => Default::default(),
+        Some(words) => {
+            match parse::place_from_words(words, house.places(), &house.config().locations) {
+                Ok(place) => place,
+                Err(candidates) => {
+                    ask_which_place(room, ev, &candidates).await;
+                    return None;
+                }
+            }
+        }
+    };
+    Some(Draft {
+        title: quick.title,
+        kind: quick.kind,
+        priority: quick.priority,
+        place,
+        ..Default::default()
+    })
+}
+
+async fn ask_which_place(room: &Room, ev: &OriginalSyncRoomMessageEvent, candidates: &[String]) {
+    let list: String = candidates.iter().map(|c| format!("\n• {c}")).collect();
+    reply(
+        room,
+        ev,
+        &format!("🤔 Which place?{list}\n💡 Use its number, or more of its name."),
+    )
+    .await;
+}
+
+/// Replies quote the original in their plain body ("> <@a:x> …"); a comment is only the new
+/// text.
 fn strip_reply_fallback(body: &str) -> String {
     let lines: Vec<&str> = body.lines().collect();
     let start = lines
@@ -322,32 +398,31 @@ fn strip_reply_fallback(body: &str) -> String {
     lines[start..].join("\n").trim().to_owned()
 }
 
-fn image_mime(
-    img: &mxbot_common::matrix_sdk::ruma::events::room::message::ImageMessageEventContent,
-) -> String {
-    img.info
-        .as_ref()
-        .and_then(|i| i.mimetype.clone())
-        .unwrap_or_else(|| "image/jpeg".to_owned())
+/// A photo sent in Matrix.
+struct Media {
+    source: MediaSource,
+    file_name: String,
+    mime: String,
+    caption: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A photo in an item's thread is one of its photos; one captioned "!task …" in the room
+/// reports an item with it.
 async fn on_media(
     house: &House,
     room: &Room,
     ev: &OriginalSyncRoomMessageEvent,
-    thread: Option<TaskId>,
-    source: MediaSource,
-    file_name: &str,
-    mime: String,
-    caption: Option<String>,
+    thread: Option<ItemId>,
+    media: Media,
 ) -> anyhow::Result<()> {
     let sender = ev.sender.as_str();
-    // A photo captioned "!task …" in the room creates a task with it.
-    let task_id = match (thread, caption.as_deref().and_then(parse::parse_command)) {
+    let id = match (
+        thread,
+        media.caption.as_deref().and_then(parse::parse_command),
+    ) {
         (Some(id), _) => id,
-        (None, Some(Command::Create(text))) => match parse::parse_draft(&text, house.config()) {
-            Some(draft) => house.create(draft, sender).await.id,
+        (None, Some(Command::Create(text))) => match create(house, room, ev, &text).await? {
+            Some(id) => id,
             None => return Ok(()),
         },
         _ => return Ok(()),
@@ -358,116 +433,138 @@ async fn on_media(
         .media()
         .get_media_content(
             &MediaRequestParameters {
-                source,
+                source: media.source,
                 format: MediaFormat::File,
             },
             true,
         )
         .await?;
-    if data.len() > MAX_ATTACHMENT_BYTES {
+    if data.len() > MAX_PHOTO_BYTES {
         reply(
-            house,
             room,
             ev,
-            "📦 That file is too big to attach (max 20 MB).",
+            "📦 That photo is too big to keep (at most 20 MB).",
         )
         .await;
         return Ok(());
     }
-    let attachment = house
-        .store()
-        .save_attachment(file_name, &mime, &data, sender, Utc::now())
-        .await?;
-    house
-        .change(
-            task_id,
-            sender,
-            vec![Change::AddAttachment(attachment)],
-            Origin::Matrix,
-        )
-        .await?;
-    info!("Photo attached to #{task_id} from Matrix");
+    match house
+        .add_photo(id, sender, &media.file_name, &media.mime, data)
+        .await
+    {
+        Ok(_) => info!("A photo for #{id} from Matrix"),
+        Err(e) => match e.downcast_ref::<Problem>() {
+            Some(problem) => reply(room, ev, &format!("📦 {problem}")).await,
+            None => return Err(e),
+        },
+    }
     Ok(())
+}
+
+/// The device `words` names: its number, else its name (whole, or the start of one name).
+async fn find_device(house: &House, words: &str) -> anyhow::Result<Result<i64, String>> {
+    let devices = house.read(|c| store::devices(c, false)).await?;
+    let words = words.trim().trim_start_matches('#');
+    if let Ok(id) = words.parse::<i64>() {
+        return Ok(devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.id)
+            .ok_or_else(|| format!("🔍 There is no device {id}.\n💡 !devices lists them.")));
+    }
+    let norm = words.to_lowercase();
+    let exact: Vec<_> = devices
+        .iter()
+        .filter(|d| d.name.to_lowercase() == norm)
+        .collect();
+    let found: Vec<_> = if exact.is_empty() {
+        devices
+            .iter()
+            .filter(|d| d.name.to_lowercase().starts_with(&norm))
+            .collect()
+    } else {
+        exact
+    };
+    Ok(match found.as_slice() {
+        [one] => Ok(one.id),
+        [] => Err("🔍 No such device.\n💡 !devices lists them.".to_owned()),
+        many => Err(format!(
+            "🤔 Which device?{}",
+            many.iter()
+                .map(|d| format!("\n• {} · {}", d.id, d.name))
+                .collect::<String>()
+        )),
+    })
 }
 
 async fn act(
     house: &House,
     room: &Room,
     ev: &OriginalSyncRoomMessageEvent,
-    id: TaskId,
+    id: ItemId,
     action: Action,
     html: Option<&str>,
 ) -> anyhow::Result<()> {
     let sender = ev.sender.as_str();
-    let exists = house.store().read(|state| state.tasks.contains_key(&id));
-    if !exists {
-        reply(house, room, ev, &format!("🔍 There is no task #{id}.")).await;
+    let Some(item) = house.read(move |c| store::item(c, id)).await? else {
+        reply(room, ev, &format!("🔍 There is no #{id}.")).await;
         return Ok(());
-    }
+    };
     let change = match action {
         Action::Show => {
-            let (plain, html) = house.store().read(|state| {
-                let task = &state.tasks[&id];
-                render::card(
-                    task,
-                    state,
-                    house.config(),
-                    house.public_url(),
-                    house.today(),
-                )
-            });
+            let names = house.names().await?;
+            let (plain, html) = render::card(&item, &house.ctx(&names));
             reply_html(room, ev, plain, html).await;
             return Ok(());
         }
-        Action::Done => Change::Status(Status::Done, None),
-        Action::Claim => Change::Assignee(Some(sender.to_owned())),
-        Action::Unclaim => Change::Assignee(None),
-        Action::Drop => Change::Status(Status::Dropped, None),
-        Action::Reopen => Change::Status(Status::Open, None),
-        Action::Wait(reason) => Change::Status(Status::Waiting, reason),
-        Action::Priority(p) => Change::Priority(p),
-        Action::Rename(title) => Change::Title(title),
-        Action::Describe(text) => Change::Description(text),
-        Action::Location(None) => Change::Location(None),
-        Action::Location(Some(text)) => match parse::resolve_tag(&text, house.config()) {
-            Tag::Location(name) => Change::Location(Some(name)),
-            // "!loc repair" is almost certainly a slip; take it literally.
-            Tag::Category(_) => Change::Location(Some(text)),
-        },
-        Action::Category(None) => Change::Category(None),
-        Action::Category(Some(text)) => match parse::resolve_tag(&text, house.config()) {
-            Tag::Category(key) => Change::Category(Some(key)),
-            Tag::Location(_) => {
-                let keys: Vec<&str> = house
+        Action::Done => ItemChange::Status(Status::Done),
+        Action::Claim => ItemChange::Assignee(Some(sender.to_owned())),
+        Action::Unclaim => ItemChange::Assignee(None),
+        Action::Close => ItemChange::Status(Status::Closed),
+        Action::Reopen => ItemChange::Status(Status::Open),
+        Action::Priority(p) => ItemChange::Priority(p),
+        Action::Rename(title) => ItemChange::Title(title),
+        Action::Describe(text) => ItemChange::Description(text),
+        Action::Place(None) => ItemChange::Place(Default::default()),
+        Action::Place(Some(words)) => {
+            match parse::place_from_words(&words, house.places(), &house.config().locations) {
+                Ok(place) => ItemChange::Place(place),
+                Err(candidates) => {
+                    ask_which_place(room, ev, &candidates).await;
+                    return Ok(());
+                }
+            }
+        }
+        Action::Kind(text) => match parse::kind_from_word(&text, house.config()) {
+            Some(key) => ItemChange::Kind(key),
+            None => {
+                let kinds: Vec<&str> = house
                     .config()
-                    .categories
+                    .kinds
                     .iter()
-                    .map(|c| c.key.as_str())
+                    .map(|k| k.key.as_str())
                     .collect();
-                reply(
-                    house,
-                    room,
-                    ev,
-                    &format!("🏷️ Categories: {}", keys.join(", ")),
-                )
-                .await;
+                reply(room, ev, &format!("🏷️ Kinds: {}", kinds.join(", "))).await;
                 return Ok(());
             }
         },
         Action::Due(text) => match parse::parse_due(&text, house.today()) {
-            Ok(due) => Change::Due(due),
+            Ok(due) => ItemChange::Due(due),
             Err(()) => {
-                reply(house, room, ev, "📅 I couldn't read that date.\n💡 Try: fri, tomorrow, in 3 days, 3.10., 2026-10-03, none").await;
+                reply(room, ev, "📅 I couldn't read that date.\n💡 Try: fri, tomorrow, in 3 days, 3.10., 2026-10-03, none").await;
                 return Ok(());
             }
         },
         Action::Assign(text) => {
-            let members = house.store().read(|state| state.members.clone());
-            match parse::resolve_person(&text, html, sender, &members) {
-                Ok(person) => Change::Assignee(person),
+            let names = house.names().await?;
+            let mut known = names.members.clone();
+            for pick in house.people().picks(&names.members) {
+                known.insert(pick.id, pick.name);
+            }
+            match parse::resolve_person(&text, html, sender, &known) {
+                Ok(person) => ItemChange::Assignee(person),
                 Err(()) => {
                     reply(
-                        house,
                         room,
                         ev,
                         "🤔 Who's that?\n💡 Mention them (@name), or use me or none.",
@@ -477,97 +574,24 @@ async fn act(
                 }
             }
         }
-    };
-    house
-        .change(id, sender, vec![change], Origin::Matrix)
-        .await?;
-    acknowledge(room, &ev.event_id).await;
-    Ok(())
-}
-
-async fn web_link(
-    house: &House,
-    room: &Room,
-    ev: &OriginalSyncRoomMessageEvent,
-    logout: bool,
-) -> Outcome {
-    let sender = ev.sender.as_str();
-    let Some(public_url) = house.public_url() else {
-        reply(
-            house,
-            room,
-            ev,
-            "🌐 The web app is not set up for this house.",
-        )
-        .await;
-        return Outcome::Done;
-    };
-    if logout {
-        let n = house.store().revoke_sessions(sender).await;
-        reply(
-            house,
-            room,
-            ev,
-            &format!("👋 Signed you out of the web app on {n} device(s)."),
-        )
-        .await;
-        return Outcome::Done;
-    }
-    // Never post the link in a shared room: only in her private chat with the bot (the one
-    // verdict: just the bot and this person, encrypted), this one or another, or one the bot
-    // opened that waits for her to join; while the server cannot say, nowhere: the command
-    // comes again.
-    let chats = private::Chats::new(
-        house.bot().client.clone(),
-        house.bot().privacy(),
-        private::NoBook,
-    )
-    .finding_direct_chats();
-    let (dm, direct) = match chats.check(room, &ev.sender).await {
-        Privacy::Private => (Some(room.clone()), true),
-        Privacy::Unknown => return Outcome::RetryIn(private::ASK_AGAIN),
-        Privacy::NotPrivate(_) => match chats.open(&ev.sender).await {
-            Ok(
-                Opened::Existing(dm)
-                | Opened::Reinvited(dm)
-                | Opened::Waiting(dm)
-                | Opened::Created(dm),
-            ) => (Some(dm), false),
-            Ok(Opened::Unsure) => return Outcome::RetryIn(private::ASK_AGAIN),
-            Err(e) => {
-                warn!("Could not open a direct chat with {sender}: {e:#}");
-                (None, false)
+        Action::Group(group) => ItemChange::Group(group.map(|g| g.trim().to_owned())),
+        Action::Device(None) => ItemChange::Device(None),
+        Action::Device(Some(words)) => match find_device(house, &words).await? {
+            Ok(device) => ItemChange::Device(Some(device)),
+            Err(text) => {
+                reply(room, ev, &text).await;
+                return Ok(());
             }
         },
     };
-    let Some(dm) = dm else {
-        reply(
-            house,
-            room,
-            ev,
-            "😕 I couldn't open a direct chat.\n💬 Start one with me and send !web there.",
-        )
-        .await;
-        return Outcome::Done;
-    };
-    let token = house.store().new_session(sender, Utc::now()).await;
-    let link = format!("{public_url}/login#{token}");
-    let text = format!(
-        "🔑 Your personal link to the house tasks:\n{link}\n\n🤫 Don't share it. It keeps you signed in on that device.\n🚪 !web logout signs you out everywhere."
-    );
-    if let Err(e) = send::post(&dm, &crate::outgoing::direct(text), &send::SendKey::fresh()).await {
-        warn!("Could not send web link to {sender}: {e}");
-        reply(house, room, ev, "😕 I couldn't message you directly.\n💬 Open a direct chat with me and send !web there.").await;
-    } else if !direct {
-        reply(
-            house,
-            room,
-            ev,
-            "📬 Sent you a direct message with your link.",
-        )
-        .await;
+    match house.change(id, sender, vec![change]).await {
+        Ok(_) => acknowledge(room, &ev.event_id).await,
+        Err(e) => match e.downcast_ref::<Problem>() {
+            Some(problem) => reply(room, ev, &format!("🤔 {problem}")).await,
+            None => return Err(e),
+        },
     }
-    Outcome::Done
+    Ok(())
 }
 
 async fn acknowledge(room: &Room, event_id: &OwnedEventId) {
@@ -578,7 +602,7 @@ async fn acknowledge(room: &Room, event_id: &OwnedEventId) {
 }
 
 /// Answer in the same place: the thread the message is in, else the room.
-async fn reply(_house: &House, room: &Room, ev: &OriginalSyncRoomMessageEvent, text: &str) {
+async fn reply(room: &Room, ev: &OriginalSyncRoomMessageEvent, text: &str) {
     let html = format::html_escape(text).replace('\n', "<br>");
     reply_html(room, ev, text.to_owned(), html).await;
 }
@@ -613,48 +637,41 @@ fn is_done(key: &str) -> bool {
 }
 
 async fn on_reaction(house: &House, event: &Event, reaction: &Reaction) {
-    let (event_id, key) = (&reaction.target, &reaction.key);
-    let Some(id) = house
-        .store()
-        .read(|state| state.task_by_card(event_id.as_str()))
-    else {
+    let target = reaction.target.to_string();
+    let Ok(Some(id)) = house.read(move |c| store::item_by_card(c, &target)).await else {
         return;
     };
-    let sender = event.sender.as_str();
-    let result = if is_claim(key) {
-        let assignee = house
-            .store()
-            .read(|state| state.tasks[&id].assignee.clone());
-        // Taking over someone else's task goes through !assign, deliberately.
-        if assignee.as_deref().is_some_and(|a| a != sender) {
+    let sender = event.sender.to_string();
+    let result = if is_claim(&reaction.key) {
+        let reaction_id = event.event_id.to_string();
+        let user = sender.clone();
+        // Taking over someone else's item goes through !assign, deliberately.
+        let taken = house
+            .read(move |c| {
+                let item = store::item(c, id)?;
+                let theirs = item
+                    .as_ref()
+                    .and_then(|i| i.assignee.as_deref())
+                    .is_some_and(|a| a != user);
+                if !theirs {
+                    store::remember_claim(c, &reaction_id, id, &user)?;
+                }
+                Ok(theirs)
+            })
+            .await;
+        if !matches!(taken, Ok(false)) {
             return;
         }
         house
-            .store()
-            .remember_claim(
-                event.event_id.to_string(),
-                ClaimReaction {
-                    task: id,
-                    user_id: sender.to_owned(),
-                },
-            )
-            .await;
-        house
             .change(
                 id,
-                sender,
-                vec![Change::Assignee(Some(sender.to_owned()))],
-                Origin::Matrix,
+                &sender,
+                vec![ItemChange::Assignee(Some(sender.clone()))],
             )
             .await
-    } else if is_done(key) {
+    } else if is_done(&reaction.key) {
         house
-            .change(
-                id,
-                sender,
-                vec![Change::Status(Status::Done, None)],
-                Origin::Matrix,
-            )
+            .change(id, &sender, vec![ItemChange::Status(Status::Done)])
             .await
     } else {
         return;
@@ -664,31 +681,28 @@ async fn on_reaction(house: &House, event: &Event, reaction: &Reaction) {
     }
 }
 
-/// A retracted ✋ gives the task back, if that person still has it.
+/// A retracted ✋ gives the item back, if that person still has it.
 async fn on_redaction(house: &House, redaction: Redaction) {
     let Some(redacted) = redaction.target else {
         return;
     };
-    let Some(claim) = house.store().take_claim(redacted.as_str()).await else {
-        return;
-    };
-    let still_theirs = house.store().read(|state| {
-        state
-            .tasks
-            .get(&claim.task)
-            .is_some_and(|t| t.is_open() && t.assignee.as_deref() == Some(claim.user_id.as_str()))
-    });
-    if still_theirs {
+    let redacted = redacted.to_string();
+    let claim = house
+        .read(move |c| {
+            let Some((id, user)) = store::take_claim(c, &redacted)? else {
+                return Ok(None);
+            };
+            let still_theirs = store::item(c, id)?
+                .is_some_and(|t| t.is_open() && t.assignee.as_deref() == Some(user.as_str()));
+            Ok(still_theirs.then_some((id, user)))
+        })
+        .await;
+    if let Ok(Some((id, user))) = claim {
         if let Err(e) = house
-            .change(
-                claim.task,
-                &claim.user_id,
-                vec![Change::Assignee(None)],
-                Origin::Matrix,
-            )
+            .change(id, &user, vec![ItemChange::Assignee(None)])
             .await
         {
-            warn!("Unclaim of #{}: {e:#}", claim.task);
+            warn!("Giving back #{id}: {e:#}");
         }
     }
 }

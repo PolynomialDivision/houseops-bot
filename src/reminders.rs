@@ -1,8 +1,9 @@
 //! The daily check-in and the weekly summary, as jobs of the shared schedule
 //! (`mxbot_common::schedule`). Their rules come from the runtime settings every round, so a
 //! changed setting applies at once; a posting the bot was down for is made up for six hours;
-//! the day of the last one is stored (`last_digest`, `last_weekly`) before it is posted, so
-//! nothing is posted twice, and a failed post is not retried into a spam loop.
+//! the day of the last one is stored (`meta`: `last_digest`, `last_weekly`) before it is posted,
+//! so nothing is posted twice, and a failed post is not retried into a spam loop. Each round
+//! also raises the maintenance plans' items whose time has come.
 
 use std::time::Duration;
 
@@ -14,7 +15,11 @@ use mxbot_common::{
 };
 use tracing::{info, warn};
 
-use crate::{house::House, render};
+use crate::{
+    house::House,
+    render,
+    store::{self, ItemFilter},
+};
 
 /// How late a missed posting (bot was down) is still made up for, on its own day.
 const CATCH_UP: Duration = Duration::from_secs(6 * 60 * 60);
@@ -90,6 +95,9 @@ impl Reminders {
     /// One round at `now`: post what is due. Returns when the next is due.
     pub(crate) async fn round(&mut self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let house = &self.house;
+        if let Err(e) = house.raise_due_plans().await {
+            warn!("Maintenance plans: {e:#}");
+        }
         let ledger = Posted(house);
         let stale_days = house.settings().stale_days;
         let mut check_in = |slot: Slot| daily(house, slot.local.date(), stale_days);
@@ -106,29 +114,27 @@ impl Rounds for Reminders {
     }
 }
 
-/// The day of the last check-in and summary, in the task store.
+/// The day of the last check-in and summary, in the database.
 struct Posted<'a>(&'a House);
+
+fn ledger_key(entry: &str) -> &'static str {
+    if entry == CHECK_IN {
+        "last_digest"
+    } else {
+        "last_weekly"
+    }
+}
 
 impl Ledger for Posted<'_> {
     async fn is_done(&self, entry: &str, slot: &Slot) -> anyhow::Result<bool> {
-        let last = self.0.store().read(|state| {
-            if entry == CHECK_IN {
-                state.last_digest
-            } else {
-                state.last_weekly
-            }
-        });
-        Ok(last == Some(slot.local.date()))
+        let key = ledger_key(entry);
+        let last = self.0.read(move |c| store::meta(c, key)).await?;
+        Ok(last.as_deref() == Some(slot.local.date().to_string().as_str()))
     }
 
     async fn mark_done(&self, entry: &str, slot: &Slot) -> anyhow::Result<()> {
-        let day = slot.local.date();
-        if entry == CHECK_IN {
-            self.0.store().mark_reminded(&[], day).await;
-        } else {
-            self.0.store().mark_weekly(day).await;
-        }
-        Ok(())
+        let (key, day) = (ledger_key(entry), slot.local.date().to_string());
+        self.0.read(move |c| store::set_meta(c, key, &day)).await
     }
 }
 
@@ -136,18 +142,35 @@ impl Ledger for Posted<'_> {
 const NOT_POSTED: Outcome = Outcome::RetryIn(Duration::ZERO);
 
 async fn daily(house: &House, today: NaiveDate, stale_days: u32) -> Outcome {
-    let (text, ids, names) = house.store().read(|state| {
-        let digest = render::digest(state, today, stale_days);
-        let names: std::collections::HashMap<String, String> =
-            state.members.clone().into_iter().collect();
-        (
-            (!digest.is_empty()).then(|| render::digest_message(&digest, state, today)),
-            digest.ids(),
-            names,
-        )
-    });
-    // Recorded before posting: a failed post is not retried into a spam loop.
-    house.store().mark_reminded(&ids, today).await;
+    let prepared = async {
+        let items = house
+            .read(|c| store::items(c, &ItemFilter::default()))
+            .await?;
+        let names = house.names().await?;
+        let digest = render::digest(&items, today, stale_days);
+        let ids = digest.ids();
+        // Recorded before posting: a failed post is not retried into a spam loop.
+        let marked = ids.clone();
+        house
+            .read(move |c| store::mark_reminded(c, &marked, today))
+            .await?;
+        let text = (!digest.is_empty()).then(|| {
+            let ctx = render::Ctx {
+                today,
+                ..house.ctx(&names)
+            };
+            render::digest_message(&digest, &items, &ctx)
+        });
+        let pills = names.pills(items.iter().filter_map(|t| t.assignee.clone()));
+        anyhow::Ok((text, ids, pills))
+    };
+    let (text, ids, pills) = match prepared.await {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            warn!("Daily check-in: {e:#}");
+            return NOT_POSTED;
+        }
+    };
     let Some(text) = text else {
         info!("Daily check-in: nothing needs attention");
         return Outcome::Skipped;
@@ -155,11 +178,11 @@ async fn daily(house: &House, today: NaiveDate, stale_days: u32) -> Outcome {
     let Some(room) = house.room() else {
         return NOT_POSTED;
     };
-    // Mentions notify the assignees named in it. That is the point.
-    let message = crate::outgoing::digest(&text, &names);
+    // Mentions notify those named in it. That is the point.
+    let message = crate::outgoing::digest(&text, &pills);
     match send::post(&room, &message, &send::SendKey::fresh()).await {
         Ok(_) => {
-            info!("Daily check-in posted ({} task(s))", ids.len());
+            info!("Daily check-in posted ({} item(s))", ids.len());
             Outcome::Done
         }
         Err(e) => {
@@ -173,19 +196,39 @@ async fn weekly(house: &House, today: NaiveDate) -> Outcome {
     let since = house
         .zone()
         .at((today - TimeDelta::days(7)).and_time(NaiveTime::MIN));
-    let (text, names) = house.store().read(|state| {
-        let names: std::collections::HashMap<String, String> =
-            state.members.clone().into_iter().collect();
-        (render::weekly_message(state, since), names)
-    });
-    house.store().mark_weekly(today).await;
+    let prepared = async {
+        let (open, done) = house
+            .read(move |c| {
+                let open = store::items(c, &ItemFilter::default())?;
+                let done = store::items(
+                    c,
+                    &ItemFilter {
+                        open: Some(false),
+                        closed_since: Some(since),
+                        ..Default::default()
+                    },
+                )?;
+                Ok((open, done))
+            })
+            .await?;
+        let names = house.names().await?;
+        let pills = names.pills(done.iter().filter_map(|t| t.closed_by.clone()));
+        anyhow::Ok((render::weekly_message(&open, &done, since, &names), pills))
+    };
+    let (text, pills) = match prepared.await {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            warn!("Weekly summary: {e:#}");
+            return NOT_POSTED;
+        }
+    };
     let Some(text) = text else {
         return Outcome::Skipped;
     };
     let Some(room) = house.room() else {
         return NOT_POSTED;
     };
-    let message = crate::outgoing::weekly(&text, &names);
+    let message = crate::outgoing::weekly(&text, &pills);
     match send::post(&room, &message, &send::SendKey::fresh()).await {
         Ok(_) => Outcome::Done,
         Err(e) => {

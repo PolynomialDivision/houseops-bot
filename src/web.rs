@@ -1,707 +1,553 @@
-//! The web interface: one page (`assets/index.html`) and a small JSON API.
+//! The website: a JSON API over the house's items, places, devices, maintenance and
+//! responsibilities, the page and its assets, printable QR codes. docs/API.md describes every
+//! route.
 //!
-//! Sign-in: `!web` in Matrix sends a personal link `…/login#<token>`. The
-//! page posts the token to `/api/login`, which answers with an HttpOnly
-//! cookie; only the token's hash is stored. Identity is the Matrix user, so
-//! the web and the room agree on who did what.
+//! Who asks: the house's login at the reverse proxy (forward auth). The proxy passes the person
+//! on as the neutral X-House-* headers after dropping a client's own copies, and proves it is
+//! the proxy with the secret in X-HouseOps-Proxy-Secret (HOUSEOPS_PROXY_SECRET), compared in
+//! constant time. The check is mxbot-common's (`mxbot_common::web::ForwardAuth`): the secret,
+//! then the login, then `[web] allowed_groups`; `[web] admin_groups` make an admin. Everything
+//! but the static assets needs it, the page included.
 //!
-//! Writes require the `X-HouseOps: 1` header on top of the SameSite cookie,
-//! which a cross-site form or image request cannot send.
+//! Who they are in the house: the Matrix account the directory gives for their id (when it
+//! names the same login and they are active), else their house account
+//! (`@<login>:<the bot's server>`); people.rs. Writes need such an account (it is who the
+//! history names) and the header `X-HouseOps: 1`, which a cross-site form cannot send.
+//!
+//! The building model is read from the configured path at the start and served only here, to
+//! people signed in, without what residents need not see (`Places::model_for`).
 
-use std::collections::BTreeMap;
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+};
 
+use anyhow::{Context, Result};
 use axum::{
-    extract::{DefaultBodyLimit, Multipart, Path, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
-    response::{Html, IntoResponse, Response},
-    routing::{delete, get, patch, post},
+    async_trait,
+    extract::{DefaultBodyLimit, FromRequestParts, Path, RawQuery, State},
+    http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
     Json, Router,
 };
-use chrono::NaiveDate;
-use serde::Deserialize;
-use serde_json::{json, Value};
-use tokio::net::TcpListener;
-use tracing::info;
-
-use crate::{
-    house::{House, Origin},
-    model::{Change, Priority, Status, TaskId},
-    parse,
+use mxbot_common::{
+    matrix_sdk::ruma::UserId,
+    web::{
+        self as forward_auth,
+        lang::{self, Lang},
+        site, Access, ForwardAuth, ProxySecret, Refusal, WebPerson,
+    },
 };
+use serde_json::json;
+use tracing::{error, info};
+
+use crate::{config::WebConfig, domain::Problem, house::House};
+
+mod api;
+mod qr;
+
+pub const PROXY_SECRET_HEADER: &str = "x-houseops-proxy-secret";
+/// The environment variable with the proxy's secret.
+pub const PROXY_SECRET_ENV: &str = "HOUSEOPS_PROXY_SECRET";
+/// Sent by the page with every write (`X-HouseOps: 1`).
+pub const WRITE_HEADER: &str = "x-houseops";
+
+/// The page's policy: its own scripts, styles and pictures only (photos as blobs and data
+/// URLs for previews), talking to this site only.
+const PAGE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; font-src 'self'; \
+frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+/// The API's: nothing at all.
+const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 
 const INDEX: &str = include_str!("../assets/index.html");
 const ICON: &str = include_str!("../assets/icon.svg");
-const COOKIE: &str = "houseops";
-const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 
-pub async fn run(house: House, bind_addr: String) -> anyhow::Result<()> {
-    let listener = TcpListener::bind(&bind_addr).await?;
-    info!("Web interface listening on {bind_addr}");
-    axum::serve(listener, router(house)).await?;
-    Ok(())
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+/// The page's scripts (modules importing each other by relative paths) and styles, under
+/// `/s/<version>/<path>`. The version is a hash of them all: an update changes every address,
+/// so a browser never mixes an old module with a new one.
+macro_rules! page_assets {
+    ($($path:literal => $type:expr),* $(,)?) => {
+        &[$(($path, $type, include_str!(concat!("../assets/", $path)))),*]
+    };
 }
+const ASSETS: &[(&str, &str, &str)] = page_assets![
+    "css/base.css" => CSS,
+    "css/plan.css" => CSS,
+    "css/views.css" => CSS,
+    "js/app.js" => JS,
+    "js/api.js" => JS,
+    "js/dom.js" => JS,
+    "js/i18n.js" => JS,
+    "js/strings.js" => JS,
+    "js/store.js" => JS,
+    "js/ui.js" => JS,
+    "js/plan.js" => JS,
+    "js/views/house.js" => JS,
+    "js/views/floor.js" => JS,
+    "js/views/room.js" => JS,
+    "js/views/report.js" => JS,
+    "js/views/item.js" => JS,
+    "js/views/list.js" => JS,
+    "js/views/maintenance.js" => JS,
+    "js/views/admin.js" => JS,
+    "js/views/me.js" => JS,
+];
+/// The editor's renderer, the same file the floor-plan editor uses (no building in it).
+const PLAN_CORE: (&str, &str, &str) = (
+    "plan-core.js",
+    JS,
+    include_str!("../plan-editor/plan-core.js"),
+);
 
-pub fn router(house: House) -> Router {
-    Router::new()
-        .route("/", get(index))
-        .route("/login", get(index))
-        .route("/manifest.webmanifest", get(manifest))
-        .route("/icon.svg", get(icon))
-        .route("/api/login", post(login))
-        .route("/api/logout", post(logout))
-        .route("/api/bootstrap", get(bootstrap))
-        .route("/api/version", get(version))
-        .route("/api/tasks", post(create_task))
-        .route("/api/tasks/:id", patch(update_task))
-        .route("/api/tasks/:id/comments", post(add_comment))
-        .route(
-            "/api/tasks/:id/attachments",
-            post(upload_attachment).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
-        )
-        .route(
-            "/api/tasks/:id/attachments/:attachment",
-            delete(remove_attachment),
-        )
-        .route("/api/attachments/:attachment", get(download_attachment))
-        .with_state(house)
-}
-
-// ── Errors and auth ───────────────────────────────────────────────────────────
-
-pub struct ApiError(StatusCode, String);
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
-    }
-}
-
-fn bad(msg: impl Into<String>) -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, msg.into())
-}
-
-impl From<anyhow::Error> for ApiError {
-    fn from(e: anyhow::Error) -> Self {
-        ApiError(StatusCode::NOT_FOUND, e.to_string())
-    }
-}
-
-fn session_token(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get_all(header::COOKIE)
+fn page_asset(path: &str) -> Option<(&'static str, &'static str)> {
+    ASSETS
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .find_map(|pair| {
-            let (name, value) = pair.trim().split_once('=')?;
-            (name == COOKIE && !value.is_empty()).then(|| value.to_owned())
-        })
+        .chain([&PLAN_CORE])
+        .find(|(p, _, _)| *p == path)
+        .map(|(_, t, body)| (*t, *body))
 }
 
-async fn user(house: &House, headers: &HeaderMap) -> Result<String, ApiError> {
-    let token = session_token(headers)
-        .ok_or_else(|| ApiError(StatusCode::UNAUTHORIZED, "Not signed in".into()))?;
-    house
-        .store()
-        .session_user(&token, chrono::Utc::now())
-        .await
-        .ok_or_else(|| {
-            ApiError(
-                StatusCode::UNAUTHORIZED,
-                "Sign-in link no longer valid".into(),
-            )
-        })
-}
-
-/// Signed-in user for a write request.
-async fn writer(house: &House, headers: &HeaderMap) -> Result<String, ApiError> {
-    if headers.get("x-houseops").and_then(|v| v.to_str().ok()) != Some("1") {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Missing X-HouseOps header".into(),
-        ));
-    }
-    user(house, headers).await
-}
-
-fn cookie(house: &House, value: &str, max_age: i64) -> HeaderValue {
-    let secure = house
-        .public_url()
-        .is_some_and(|u| u.starts_with("https://"));
-    let raw = format!(
-        "{COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{}",
-        if secure { "; Secure" } else { "" }
-    );
-    HeaderValue::from_str(&raw).expect("cookie is ASCII")
-}
-
-// ── Pages ─────────────────────────────────────────────────────────────────────
-
-async fn index() -> Response {
-    (
-        [
-            (header::CACHE_CONTROL, "no-cache"),
-            (
-                header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; \
-                 script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'",
-            ),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        Html(INDEX),
-    )
-        .into_response()
-}
-
-async fn manifest(State(house): State<House>) -> Response {
-    let body = json!({
-        "name": format!("{} tasks", house.config().name),
-        "short_name": house.config().name,
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#f5f3ef",
-        "theme_color": "#2f6f5e",
-        "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }],
-    });
-    (
-        [(header::CONTENT_TYPE, "application/manifest+json")],
-        body.to_string(),
-    )
-        .into_response()
-}
-
-async fn icon() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "image/svg+xml"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        ICON,
-    )
-        .into_response()
-}
-
-// ── Session ───────────────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct LoginBody {
-    token: String,
-}
-
-async fn login(
-    State(house): State<House>,
-    Json(body): Json<LoginBody>,
-) -> Result<Response, ApiError> {
-    let token = body.token.trim();
-    if house
-        .store()
-        .session_user(token, chrono::Utc::now())
-        .await
-        .is_none()
-    {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "This link is not valid (any more). Send !web to the bot for a new one.".into(),
-        ));
-    }
-    let mut response = Json(json!({ "ok": true })).into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&house, token, 400 * 24 * 3600));
-    Ok(response)
-}
-
-async fn logout(State(house): State<House>, headers: HeaderMap) -> Result<Response, ApiError> {
-    writer(&house, &headers).await?;
-    if let Some(token) = session_token(&headers) {
-        house.store().end_session(&token).await;
-    }
-    let mut response = Json(json!({ "ok": true })).into_response();
-    response
-        .headers_mut()
-        .insert(header::SET_COOKIE, cookie(&house, "", 0));
-    Ok(response)
-}
-
-// ── Reads ─────────────────────────────────────────────────────────────────────
-
-async fn bootstrap(
-    State(house): State<House>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let me = user(&house, &headers).await?;
-    Ok(Json(house.store().read(|state| board(&house, state, &me))))
-}
-
-/// The board as the page shows it: the house, who is in it, every task.
-fn board(house: &House, state: &crate::model::State, me: &str) -> Value {
-    let me = me.to_owned();
-    let mut people: BTreeMap<String, String> = state.members.clone();
-    people
-        .entry(me.clone())
-        .or_insert_with(|| state.name_of(&me));
-    for task in state.tasks.values() {
-        for u in std::iter::once(&task.created_by)
-            .chain(&task.assignee)
-            .chain(task.history.iter().map(|h| &h.actor))
-        {
-            people.entry(u.clone()).or_insert_with(|| state.name_of(u));
+/// The assets' version: a hash of their contents.
+pub fn assets_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let mut h = DefaultHasher::new();
+        for (path, _, body) in ASSETS.iter().chain([&PLAN_CORE]) {
+            (path, body).hash(&mut h);
         }
-    }
-    let mut members: Vec<Value> = people
-        .iter()
-        .map(|(id, name)| json!({ "id": id, "name": name, "member": state.members.contains_key(id) }))
-        .collect();
-    members.sort_by_key(|m| m["name"].as_str().unwrap_or_default().to_lowercase());
-    json!({
-        "me": { "id": me, "name": state.name_of(&me) },
-        "house": {
-            "name": house.config().name,
-            "locations": house.config().locations,
-            "categories": house.config().categories,
-            "room_id": house.room_id().as_str(),
-        },
-        "people": members,
-        "version": state.version,
-        "tasks": state.tasks.values().collect::<Vec<_>>(),
+        format!("{:012x}", h.finish() & 0xffff_ffff_ffff)
     })
 }
 
-async fn version(State(house): State<House>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    user(&house, &headers).await?;
-    let v = house.store().read(|state| state.version);
-    Ok(Json(json!({ "version": v })))
-}
-
-// ── Writes ────────────────────────────────────────────────────────────────────
-
-#[derive(Deserialize)]
-struct CreateBody {
-    text: String,
-}
-
-/// Quick add: the same syntax as `!task` ("Fix tap #kitchen !high").
-async fn create_task(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Json(body): Json<CreateBody>,
-) -> Result<Json<Value>, ApiError> {
-    let me = writer(&house, &headers).await?;
-    let draft =
-        parse::parse_draft(&body.text, house.config()).ok_or_else(|| bad("What needs doing?"))?;
-    let task = house.create(draft, &me).await;
-    Ok(Json(json!(task)))
-}
-
-fn opt_string(v: &Value, field: &str) -> Result<Option<String>, ApiError> {
-    match v {
-        Value::Null => Ok(None),
-        Value::String(s) if s.trim().is_empty() => Ok(None),
-        Value::String(s) => Ok(Some(s.trim().to_owned())),
-        _ => Err(bad(format!("{field} must be text or null"))),
-    }
-}
-
-/// Translate a PATCH body into changes; only fields present are touched,
-/// `null` clears.
-fn changes_from(
-    body: &serde_json::Map<String, Value>,
-    house: &House,
-) -> Result<Vec<Change>, ApiError> {
-    let mut changes = Vec::new();
-    for (key, v) in body {
-        let change = match key.as_str() {
-            "title" => Change::Title(opt_string(v, key)?.ok_or_else(|| bad("A title is needed"))?),
-            "description" => Change::Description(opt_string(v, key)?.unwrap_or_default()),
-            "status" => {
-                let s = opt_string(v, key)?
-                    .and_then(|s| Status::parse(&s))
-                    .ok_or_else(|| bad("Unknown status"))?;
-                let waiting_on = body
-                    .get("waiting_on")
-                    .map(|w| opt_string(w, "waiting_on"))
-                    .transpose()?
-                    .flatten();
-                Change::Status(s, waiting_on)
-            }
-            "waiting_on" => continue, // read with status
-            "priority" => Change::Priority(
-                opt_string(v, key)?
-                    .and_then(|p| Priority::parse(&p))
-                    .ok_or_else(|| bad("Unknown priority"))?,
-            ),
-            "location" => Change::Location(opt_string(v, key)?),
-            "category" => {
-                let c = opt_string(v, key)?;
-                if c.as_deref()
-                    .is_some_and(|c| house.config().category(c).is_none())
-                {
-                    return Err(bad("Unknown category"));
-                }
-                Change::Category(c)
-            }
-            "assignee" => {
-                let a = opt_string(v, key)?;
-                if a.as_deref()
-                    .is_some_and(|a| !a.starts_with('@') || !a.contains(':'))
-                {
-                    return Err(bad("assignee must be a Matrix user ID"));
-                }
-                Change::Assignee(a)
-            }
-            "due" => Change::Due(match opt_string(v, key)? {
-                None => None,
-                Some(d) => Some(
-                    NaiveDate::parse_from_str(&d, "%Y-%m-%d")
-                        .map_err(|_| bad("due must be YYYY-MM-DD"))?,
-                ),
-            }),
-            other => return Err(bad(format!("Unknown field {other}"))),
-        };
-        changes.push(change);
-    }
-    Ok(changes)
-}
-
-async fn update_task(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Path(id): Path<TaskId>,
-    Json(body): Json<serde_json::Map<String, Value>>,
-) -> Result<Json<Value>, ApiError> {
-    let me = writer(&house, &headers).await?;
-    let changes = changes_from(&body, &house)?;
-    let task = house.change(id, &me, changes, Origin::Web).await?;
-    Ok(Json(json!(task)))
-}
-
-#[derive(Deserialize)]
-struct CommentBody {
-    text: String,
-}
-
-async fn add_comment(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Path(id): Path<TaskId>,
-    Json(body): Json<CommentBody>,
-) -> Result<Json<Value>, ApiError> {
-    let me = writer(&house, &headers).await?;
-    if body.text.trim().is_empty() {
-        return Err(bad("Say something"));
-    }
-    let task = house
-        .change(id, &me, vec![Change::Comment(body.text)], Origin::Web)
-        .await?;
-    Ok(Json(json!(task)))
-}
-
-async fn upload_attachment(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Path(id): Path<TaskId>,
-    mut multipart: Multipart,
-) -> Result<Json<Value>, ApiError> {
-    let me = writer(&house, &headers).await?;
-    while let Some(field) = multipart
-        .next_field()
-        .await
-        .map_err(|e| bad(e.to_string()))?
-    {
-        if field.name() != Some("file") {
-            continue;
-        }
-        let file_name = field.file_name().unwrap_or("photo.jpg").to_owned();
-        let mime = field
-            .content_type()
-            .unwrap_or("application/octet-stream")
-            .to_owned();
-        if !(mime.starts_with("image/") || mime == "application/pdf") {
-            return Err(bad("Photos (or PDFs) only"));
-        }
-        let data = field.bytes().await.map_err(|e| bad(e.to_string()))?;
-        let task = house
-            .add_web_attachment(id, &me, &file_name, &mime, data.to_vec())
-            .await?;
-        return Ok(Json(json!(task)));
-    }
-    Err(bad("No file"))
-}
-
-async fn remove_attachment(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Path((id, attachment)): Path<(TaskId, String)>,
-) -> Result<Json<Value>, ApiError> {
-    let me = writer(&house, &headers).await?;
-    let task = house
-        .change(
-            id,
-            &me,
-            vec![Change::RemoveAttachment(attachment)],
-            Origin::Web,
-        )
-        .await?;
-    Ok(Json(json!(task)))
-}
-
-async fn download_attachment(
-    State(house): State<House>,
-    headers: HeaderMap,
-    Path(attachment): Path<String>,
-) -> Result<Response, ApiError> {
-    user(&house, &headers).await?;
-    let (meta, data) = house
-        .store()
-        .attachment(&attachment)
-        .await
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "No such file".into()))?;
-    // Images inline; anything else downloads, so it can't run as a page.
-    let disposition = if meta.mime.starts_with("image/") && meta.mime != "image/svg+xml" {
-        "inline".to_owned()
-    } else {
-        format!(
-            "attachment; filename=\"{}\"",
-            meta.file_name.replace('"', "")
-        )
-    };
-    Ok((
-        [
-            (header::CONTENT_TYPE, meta.mime),
-            (header::CONTENT_DISPOSITION, disposition),
-            (
-                header::CACHE_CONTROL,
-                "private, max-age=31536000, immutable".to_owned(),
-            ),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-        ],
-        data,
+/// The proxy's secret from the environment: required, at least 32 characters.
+pub fn proxy_secret_from_env() -> Result<ProxySecret> {
+    ProxySecret::new(
+        PROXY_SECRET_HEADER,
+        forward_auth::secret_from_env(PROXY_SECRET_ENV)?,
     )
-        .into_response())
+}
+
+/// How visitors are known.
+pub enum Auth {
+    /// The house's proxy (forward auth).
+    Proxy(ForwardAuth),
+    /// The local preview: everyone is this person.
+    Preview(WebPerson),
+}
+
+pub struct Web {
+    pub(crate) house: House,
+    auth: Auth,
+    public_url: String,
+    /// The house bar's link home: (address, name).
+    home: Option<(String, String)>,
+}
+
+pub type WebState = Arc<Web>;
+
+impl Web {
+    /// The website of `house` as `cfg` says; `server_name`: the bot's Matrix server, where
+    /// the house accounts are.
+    pub fn new(
+        house: House,
+        cfg: &WebConfig,
+        secret: ProxySecret,
+        server_name: &str,
+    ) -> Result<Web> {
+        let access = Access {
+            allowed_groups: cfg.allowed_groups.clone(),
+            admin_groups: cfg.admin_groups.clone(),
+            guests: false,
+        };
+        let auth = ForwardAuth::new(secret, access, server_name)?;
+        let public_url = cfg.public_url();
+        Ok(Web {
+            home: site::home_link(
+                &public_url,
+                cfg.home_url.as_deref(),
+                cfg.home_name.as_deref(),
+            ),
+            house,
+            auth: Auth::Proxy(auth),
+            public_url,
+        })
+    }
+
+    /// The local preview: `person` is everyone.
+    pub fn preview(house: House, person: WebPerson, public_url: &str) -> Web {
+        Web {
+            house,
+            auth: Auth::Preview(person),
+            public_url: public_url.trim_end_matches('/').to_owned(),
+            home: None,
+        }
+    }
+
+    pub fn public_url(&self) -> &str {
+        &self.public_url
+    }
+
+    fn is_preview(&self) -> bool {
+        matches!(self.auth, Auth::Preview(_))
+    }
+}
+
+pub fn router(web: WebState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/s/:version/*path", get(static_asset))
+        .route("/icon.svg", get(|| async { asset("image/svg+xml", ICON) }))
+        .route(
+            "/manifest.webmanifest",
+            get(|| async { asset("application/manifest+json", MANIFEST) }),
+        )
+        .route("/q/r/:room", get(qr::room_link))
+        .route("/q/d/:device", get(qr::device_link))
+        .route("/api/me", get(api::me))
+        .route("/api/version", get(api::version))
+        .route("/api/building", get(api::building))
+        .route("/api/places", get(api::places))
+        .route("/api/items", get(api::items).post(api::create_item))
+        .route(
+            "/api/items/:id",
+            get(api::item)
+                .patch(api::edit_item)
+                .delete(api::delete_item),
+        )
+        .route("/api/items/:id/action", post(api::item_action))
+        .route("/api/items/:id/comments", post(api::comment))
+        .route("/api/items/:id/photos", post(api::add_photo))
+        .route(
+            "/api/items/:id/photos/:photo",
+            axum::routing::delete(api::remove_photo),
+        )
+        .route("/api/photos/:photo", get(api::photo))
+        .route("/api/devices", get(api::devices).post(api::add_device))
+        .route(
+            "/api/devices/:id",
+            get(api::device)
+                .patch(api::edit_device)
+                .delete(api::retire_device),
+        )
+        .route("/api/plans", get(api::plans).post(api::add_plan))
+        .route(
+            "/api/plans/:id",
+            axum::routing::patch(api::edit_plan).delete(api::stop_plan),
+        )
+        .route(
+            "/api/responsibilities",
+            get(api::responsibilities).post(api::add_responsibility),
+        )
+        .route(
+            "/api/responsibilities/:id",
+            axum::routing::delete(api::remove_responsibility),
+        )
+        .route("/api/journal", get(api::journal))
+        .route("/api/people", get(api::people))
+        .route("/api/groups", get(api::groups))
+        .route(
+            "/api/settings",
+            get(api::settings).patch(api::edit_settings),
+        )
+        .route("/api/qr", get(qr::list))
+        .route("/api/qr/room/:id", get(qr::room_svg))
+        .route("/api/qr/device/:id", get(qr::device_svg))
+        .fallback(|| async { ApiError::not_found("No such page.") })
+        .layer(DefaultBodyLimit::max(
+            crate::house::MAX_PHOTO_BYTES + 64 * 1024,
+        ))
+        .layer(axum::middleware::map_response(secure))
+        .with_state(web)
+}
+
+/// Every answer without its own policy gets the API's (never cached, not indexed).
+async fn secure(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    if !headers.contains_key(header::CONTENT_SECURITY_POLICY)
+        && !headers.contains_key(header::CACHE_CONTROL)
+    {
+        site::page_headers(headers, API_CSP);
+    }
+    response
+}
+
+/// Serve the website on `bind` until the bot stops.
+pub async fn serve(web: Web, bind: &str) -> Result<()> {
+    let addr: SocketAddr = bind
+        .parse()
+        .with_context(|| format!("[web] bind_addr {bind:?}"))?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("[web] binding {bind}"))?;
+    info!(addr = %bind, url = %web.public_url, "Website listening");
+    axum::serve(listener, router(Arc::new(web))).await?;
+    Ok(())
+}
+
+/// A script or style of the page; any version gets the current one.
+async fn static_asset(Path((_version, path)): Path<(String, String)>) -> Response {
+    match page_asset(&path) {
+        Some((content_type, body)) => asset(content_type, body),
+        None => ApiError::not_found("No such file.").into_response(),
+    }
+}
+
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    let mut response = body.into_response();
+    site::asset_headers(response.headers_mut(), content_type);
+    response
+}
+
+/// The page, in the visitor's language (`<html lang>`); the house bar's link home in it.
+async fn index(State(web): State<WebState>, who: Result<Who, ApiError>) -> Response {
+    let who = match who {
+        Ok(who) => who,
+        Err(refused) => {
+            let mut response = (refused.status, refused.message).into_response();
+            site::page_headers(response.headers_mut(), API_CSP);
+            return response;
+        }
+    };
+    let (home_url, home_name) = web.home.clone().unwrap_or_default();
+    let page = INDEX
+        .replace("{{lang}}", ui_lang(who.lang).code())
+        .replace("{{v}}", assets_version())
+        .replace("{{house}}", &html_escape(&web.house.config().name))
+        .replace("{{home_url}}", &html_escape(&home_url))
+        .replace("{{home_name}}", &html_escape(&home_name));
+    let mut response = page.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    site::page_headers(headers, PAGE_CSP);
+    response
+}
+
+fn html_escape(s: &str) -> String {
+    mxbot_common::format::html_escape(s)
+}
+
+/// The page speaks German and English; Ukrainian visitors get English.
+pub fn ui_lang(lang: Lang) -> Lang {
+    match lang {
+        Lang::De => Lang::De,
+        _ => Lang::En,
+    }
+}
+
+// ── Who asks ────────────────────────────────────────────────────────────────
+
+/// Someone the proxy let through.
+#[derive(Clone, Debug)]
+pub struct Who {
+    pub person: WebPerson,
+    /// Their Matrix account in the house; `None`: they can look, not write.
+    pub account: Option<String>,
+    pub admin: bool,
+    pub lang: Lang,
+}
+
+impl Who {
+    /// Their account, for a write.
+    fn writer(&self, headers: &HeaderMap) -> Result<&str, ApiError> {
+        if headers.get(WRITE_HEADER).and_then(|v| v.to_str().ok()) != Some("1") {
+            return Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "A write needs the header X-HouseOps: 1.",
+            ));
+        }
+        self.account.as_deref().ok_or_else(|| {
+            ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Your login has no Matrix account in the house: you can look, not change.",
+            )
+        })
+    }
+
+    /// Their account, for a write only admins may make.
+    fn admin_writer(&self, headers: &HeaderMap) -> Result<&str, ApiError> {
+        let account = self.writer(headers)?;
+        self.must_be_admin()?;
+        Ok(account)
+    }
+
+    fn must_be_admin(&self) -> Result<(), ApiError> {
+        if self.admin {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Only the house's admins may do this.",
+            ))
+        }
+    }
+}
+
+#[async_trait]
+impl FromRequestParts<WebState> for Who {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        web: &WebState,
+    ) -> Result<Self, Self::Rejection> {
+        let lang = lang::pick(&parts.headers, parts.uri.query(), Lang::De);
+        let person = match &web.auth {
+            Auth::Preview(person) => person.clone(),
+            Auth::Proxy(auth) => match auth.identify(&parts.headers) {
+                Ok(forward_auth::Visitor::Person(person)) => person,
+                // guests are off: no login is no visitor
+                Ok(forward_auth::Visitor::Guest) | Err(Refusal::NoLogin) => {
+                    return Err(ApiError::new(
+                        StatusCode::UNAUTHORIZED,
+                        "Sign in with your house login.",
+                    ))
+                }
+                Err(Refusal::Proxy) => {
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "Only through the house's website.",
+                    ))
+                }
+                Err(Refusal::NotAllowed) => {
+                    return Err(ApiError::new(
+                        StatusCode::FORBIDDEN,
+                        "Your login may not use this website.",
+                    ))
+                }
+            },
+        };
+        let account = web
+            .house
+            .people()
+            .web_account(&person)
+            .filter(|a| UserId::parse(a.as_str()).is_ok());
+        Ok(Who {
+            admin: person.admin_group,
+            account,
+            person,
+            lang,
+        })
+    }
+}
+
+// ── Errors ──────────────────────────────────────────────────────────────────
+
+/// An answer that is no success: `{"error": "…"}` (and the candidates of an ambiguous place).
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub message: String,
+    pub candidates: Vec<String>,
+}
+
+impl ApiError {
+    pub fn new(status: StatusCode, message: impl Into<String>) -> ApiError {
+        ApiError {
+            status,
+            message: message.into(),
+            candidates: Vec::new(),
+        }
+    }
+
+    pub fn not_found(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::NOT_FOUND, message)
+    }
+
+    pub fn bad(message: impl Into<String>) -> ApiError {
+        ApiError::new(StatusCode::BAD_REQUEST, message)
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(e: anyhow::Error) -> ApiError {
+        match e.downcast_ref::<Problem>() {
+            Some(Problem::NotFound(m)) => ApiError::not_found(m.clone()),
+            Some(Problem::Invalid(m)) => ApiError::bad(m.clone()),
+            None => {
+                error!("Website: {e:#}");
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.")
+            }
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let mut body = json!({ "error": self.message });
+        if !self.candidates.is_empty() {
+            body["candidates"] = json!(self.candidates);
+        }
+        (self.status, Json(body)).into_response()
+    }
+}
+
+/// A JSON body that does not parse is a 400 with what was wrong.
+pub struct Body<T>(pub T);
+
+#[async_trait]
+impl<T, S> axum::extract::FromRequest<S> for Body<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(Body(value)),
+            Err(rejection) => Err(ApiError::bad(rejection.body_text())),
+        }
+    }
+}
+
+/// `key=value` pairs of a query, decoded.
+pub fn query_pairs(query: &RawQuery) -> Vec<(String, String)> {
+    let Some(q) = query.0.as_deref() else {
+        return Vec::new();
+    };
+    q.split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (decode(k), decode(v))
+        })
+        .collect()
+}
+
+/// Percent-decoding (and `+` as a space) of a query part.
+fn decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(high), Some(low)) => {
+                        out.push((high * 16 + low) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use axum::http::Request;
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    use crate::store::Store;
-
-    async fn house() -> (House, tempfile::TempDir) {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(dir.path()).await.unwrap();
-        let config = toml::from_str("room_id = \"!room:example.org\"").unwrap();
-        (
-            House::offline(store, config, Some("https://h.example".into())).await,
-            dir,
-        )
-    }
-
-    async fn call(
-        house: &House,
-        method: &str,
-        uri: &str,
-        cookie: Option<&str>,
-        body: Option<Value>,
-    ) -> (StatusCode, HeaderMap, Value) {
-        let mut req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("x-houseops", "1");
-        if let Some(c) = cookie {
-            req = req.header(header::COOKIE, format!("{COOKIE}={c}"));
-        }
-        let req = match body {
-            Some(b) => req
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(b.to_string())),
-            None => req.body(Body::empty()),
-        }
-        .unwrap();
-        let res = router(house.clone()).oneshot(req).await.unwrap();
-        let status = res.status();
-        let headers = res.headers().clone();
-        let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        (status, headers, value)
-    }
-
-    #[tokio::test]
-    async fn sign_in_with_a_link_token_then_work_with_tasks() {
-        let (house, _dir) = house().await;
-        let token = house
-            .store()
-            .new_session("@alice:example.org", chrono::Utc::now())
-            .await;
-
-        let (status, headers, _) = call(
-            &house,
-            "POST",
-            "/api/login",
-            None,
-            Some(json!({ "token": token })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let set_cookie = headers[header::SET_COOKIE].to_str().unwrap();
-        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("Secure"));
-
-        let (status, _, task) = call(
-            &house,
-            "POST",
-            "/api/tasks",
-            Some(&token),
-            Some(json!({ "text": "Fix the tap #kitchen !urgent" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(task["title"], "Fix the tap");
-        assert_eq!(task["priority"], "urgent");
-        assert_eq!(task["location"], "Kitchen");
-
-        let (status, _, task) = call(
-            &house,
-            "PATCH",
-            "/api/tasks/1",
-            Some(&token),
-            Some(
-                json!({ "assignee": "@alice:example.org", "due": "2026-10-02", "location": null }),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{task}");
-        assert_eq!(task["status"], "doing", "claiming starts it");
-        assert_eq!(task["due"], "2026-10-02");
-        assert_eq!(task["location"], Value::Null);
-
-        let (_, _, task) = call(
-            &house,
-            "POST",
-            "/api/tasks/1/comments",
-            Some(&token),
-            Some(json!({ "text": "Washer ordered" })),
-        )
-        .await;
-        let last = task["history"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(last["kind"], "comment");
-        assert_eq!(last["actor"], "@alice:example.org");
-
-        let (_, _, boot) = call(&house, "GET", "/api/bootstrap", Some(&token), None).await;
-        assert_eq!(boot["me"]["id"], "@alice:example.org");
-        assert_eq!(boot["tasks"].as_array().unwrap().len(), 1);
-        assert!(boot["version"].as_u64().unwrap() >= 3);
-    }
-
-    #[tokio::test]
-    async fn unauthenticated_and_forged_requests_are_refused() {
-        let (house, _dir) = house().await;
-        let token = house
-            .store()
-            .new_session("@a:example.org", chrono::Utc::now())
-            .await;
-
-        let (status, _, _) = call(&house, "GET", "/api/bootstrap", None, None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let (status, _, _) = call(
-            &house,
-            "POST",
-            "/api/login",
-            None,
-            Some(json!({ "token": "nope" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
-
-        // A write without the custom header (what a cross-site form sends).
-        let req = Request::builder()
-            .method("POST")
-            .uri("/api/tasks")
-            .header(header::COOKIE, format!("{COOKIE}={token}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "text": "x" }).to_string()))
-            .unwrap();
-        let res = router(house.clone()).oneshot(req).await.unwrap();
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-        let (status, _, err) = call(
-            &house,
-            "PATCH",
-            "/api/tasks/1",
-            Some(&token),
-            Some(json!({ "title": "x" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::NOT_FOUND, "{err}");
-    }
-
-    #[tokio::test]
-    async fn invalid_edits_explain_themselves() {
-        let (house, _dir) = house().await;
-        let token = house
-            .store()
-            .new_session("@a:example.org", chrono::Utc::now())
-            .await;
-        call(
-            &house,
-            "POST",
-            "/api/tasks",
-            Some(&token),
-            Some(json!({ "text": "t" })),
-        )
-        .await;
-
-        for body in [
-            json!({ "status": "sleeping" }),
-            json!({ "category": "nonsense" }),
-            json!({ "due": "next tuesday" }),
-            json!({ "assignee": "alice" }),
-            json!({ "colour": "red" }),
-        ] {
-            let (status, _, err) = call(
-                &house,
-                "PATCH",
-                "/api/tasks/1",
-                Some(&token),
-                Some(body.clone()),
-            )
-            .await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-            assert!(err["error"].is_string());
-        }
-
-        let (status, _, task) = call(
-            &house,
-            "PATCH",
-            "/api/tasks/1",
-            Some(&token),
-            Some(json!({ "status": "waiting", "waiting_on": "landlord" })),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(task["waiting_on"], "landlord");
-    }
-
-    #[tokio::test]
-    async fn the_page_and_icon_are_served_with_safe_headers() {
-        let (house, _dir) = house().await;
-        let res = router(house.clone())
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        assert!(res.headers().contains_key(header::CONTENT_SECURITY_POLICY));
-        let res = router(house)
-            .oneshot(
-                Request::builder()
-                    .uri("/manifest.webmanifest")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-    }
-}
+mod tests;

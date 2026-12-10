@@ -1,6 +1,6 @@
 //! When the daily check-in and the weekly summary go out: at their time, once, also across a
 //! restart, made up for six hours when the bot was down at their time and not after. Against
-//! the mock homeserver, with the state file as the bot keeps it (the house in Berlin: UTC+1).
+//! the mock homeserver, with the database as the bot keeps it (the house in Berlin: UTC+1).
 
 use chrono::{DateTime, Utc};
 use mxbot_common::{
@@ -9,28 +9,63 @@ use mxbot_common::{
     Bot,
 };
 
-use crate::{house::House, reminders::Reminders, store::Store};
+use crate::{
+    domain::{CardRef, Draft, Priority},
+    house::{House, Parts},
+    people::People,
+    reminders::Reminders,
+    store,
+};
 
 const HOUSE: &str = "!house:example.org";
 const ALICE: &str = "@alice:example.org";
 const CHECK_IN: &str = "🏠 House check-in";
-const SUMMARY: &str = "🏠 This week · nothing closed yet 🌱";
+const SUMMARY: &str = "🏠 This week · nothing finished yet 🌱";
 
 fn utc(at: &str) -> DateTime<Utc> {
     at.parse().unwrap()
 }
 
-/// The state file as the image before this one leaves it: one urgent task nobody took (the
-/// check-in names it), its card posted, and the days of the last check-in and summary.
-fn state_file(last_digest: &str, last_weekly: &str) -> String {
-    format!(
-        r#"{{"next_id":2,"tasks":{{"1":{{"id":1,"title":"Fix the tap","description":"","status":"open","priority":"urgent","location":null,"category":null,"assignee":null,"waiting_on":null,"due":null,"created_by":"{ALICE}","created_at":"2026-11-29T10:00:00Z","updated_at":"2026-11-29T10:00:00Z","closed_at":null,"closed_by":null,"attachments":[],"history":[],"card":{{"room_id":"{HOUSE}","event_id":"$card"}},"last_reminded":null}}}},"sessions":[],"claim_reactions":{{}},"members":{{}},"version":3,"last_digest":{last_digest},"last_weekly":{last_weekly}}}"#
-    )
-}
-
-/// `"2026-11-30"` as JSON, or `null`.
-fn day(date: Option<&str>) -> String {
-    date.map_or_else(|| "null".to_owned(), |d| format!("\"{d}\""))
+/// The database as an earlier run leaves it: one urgent item nobody took (the check-in names
+/// it), its card posted, and the days of the last check-in and summary.
+async fn database(dir: &std::path::Path, last_digest: Option<&str>, last_weekly: Option<&str>) {
+    let db = store::open(&dir.join("houseops.sqlite3")).await.unwrap();
+    let (last_digest, last_weekly) = (
+        last_digest.map(str::to_owned),
+        last_weekly.map(str::to_owned),
+    );
+    db.run(move |c| {
+        let draft = Draft {
+            title: "Fix the tap".into(),
+            priority: Some(Priority::Urgent),
+            ..Default::default()
+        };
+        let item = store::create_item(
+            c,
+            &draft,
+            "repair",
+            ALICE,
+            None,
+            utc("2026-11-29T10:00:00Z"),
+        )?;
+        store::set_card(
+            c,
+            item.id,
+            &CardRef {
+                room_id: HOUSE.into(),
+                event_id: "$card".into(),
+            },
+        )?;
+        if let Some(day) = last_digest {
+            store::set_meta(c, "last_digest", &day)?;
+        }
+        if let Some(day) = last_weekly {
+            store::set_meta(c, "last_weekly", &day)?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
 }
 
 struct Bench {
@@ -42,11 +77,11 @@ struct Bench {
 }
 
 impl Bench {
-    /// The bot in the house room, on a store whose state file is `state`, its house in
-    /// `timezone`.
-    async fn new(state: &str, timezone: &str) -> Self {
+    /// The bot in the house room, on a database with the days of the last check-in and
+    /// summary, its house in `timezone`.
+    async fn new(last: (Option<&str>, Option<&str>), timezone: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("state.json"), state).unwrap();
+        database(dir.path(), last.0, last.1).await;
         let server = Homeserver::new().await;
         let bot = server
             .start_bot(dir.path(), &security("allowed_rooms = \"all\""))
@@ -62,27 +97,32 @@ impl Bench {
         }
     }
 
-    async fn in_berlin(state: &str) -> Self {
-        Self::new(state, "Europe/Berlin").await
+    async fn in_berlin(last: (Option<&str>, Option<&str>)) -> Self {
+        Self::new(last, "Europe/Berlin").await
     }
 
-    /// The bot as it starts on the store (a restart): the house and its reminders.
+    /// The bot as it starts on the database (a restart): the house and its reminders.
     async fn start(&self) -> Reminders {
-        let store = Store::open(self.dir.path()).await.unwrap();
+        let db = store::open(&self.dir.path().join("houseops.sqlite3"))
+            .await
+            .unwrap();
         let settings = mxbot_common::settings::Settings::load(
             self.dir.path().join("settings.json"),
             crate::config::Settings::from_config(&Default::default()),
         )
         .await
         .unwrap();
-        let house = House::new(
-            self.bot.clone(),
-            store,
-            toml::from_str(&self.config).unwrap(),
-            None,
+        let house = House::new(Parts {
+            bot: Some(self.bot.clone()),
+            db,
+            config: toml::from_str(&self.config).unwrap(),
+            public_url: None,
             settings,
-            crate::house::cards_outbox(&self.dir.path().join("live-outbox.json")).unwrap(),
-        )
+            places: None,
+            people: People::default(),
+            photos: self.dir.path().join("photos"),
+            outbox_policy: None,
+        })
         .await
         .unwrap();
         Reminders::new(house)
@@ -98,9 +138,23 @@ impl Bench {
             .collect()
     }
 
-    fn saved(&self) -> serde_json::Value {
-        serde_json::from_str(&std::fs::read_to_string(self.dir.path().join("state.json")).unwrap())
-            .unwrap()
+    /// What the database says of `key` (`last_digest`, `last_weekly`, or `reminded` for the
+    /// item's last reminder).
+    async fn saved(&self, key: &str) -> Option<String> {
+        let db = store::open(&self.dir.path().join("houseops.sqlite3"))
+            .await
+            .unwrap();
+        let key = key.to_owned();
+        db.run(move |c| {
+            if key == "reminded" {
+                return Ok(store::item(c, 1)?
+                    .and_then(|i| i.last_reminded)
+                    .map(|d| d.to_string()));
+            }
+            store::meta(c, &key)
+        })
+        .await
+        .unwrap()
     }
 }
 
@@ -111,15 +165,18 @@ async fn round(reminders: &mut Reminders, now: &str) {
 #[tokio::test]
 async fn the_check_in_goes_out_at_its_time_once_also_across_a_restart() {
     // Tuesday 1 December 2026, the check-in at 09:00.
-    let bench = Bench::in_berlin(&state_file(&day(Some("2026-11-30")), &day(None))).await;
+    let bench = Bench::in_berlin((Some("2026-11-30"), None)).await;
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-12-01T07:59:00Z").await;
     assert!(bench.sent().await.is_empty());
     round(&mut reminders, "2026-12-01T08:00:00Z").await;
     round(&mut reminders, "2026-12-01T08:01:00Z").await;
     assert_eq!(bench.sent().await, [CHECK_IN]);
-    assert_eq!(bench.saved()["last_digest"], "2026-12-01");
-    assert_eq!(bench.saved()["tasks"]["1"]["last_reminded"], "2026-12-01");
+    assert_eq!(
+        bench.saved("last_digest").await.as_deref(),
+        Some("2026-12-01")
+    );
+    assert_eq!(bench.saved("reminded").await.as_deref(), Some("2026-12-01"));
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-12-01T08:30:00Z").await;
     assert_eq!(bench.sent().await, [CHECK_IN]);
@@ -127,47 +184,56 @@ async fn the_check_in_goes_out_at_its_time_once_also_across_a_restart() {
 
 #[tokio::test]
 async fn a_check_in_missed_while_down_is_made_up_for_six_hours_and_not_after() {
-    let bench = Bench::in_berlin(&state_file(&day(Some("2026-11-30")), &day(None))).await;
+    let bench = Bench::in_berlin((Some("2026-11-30"), None)).await;
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-12-01T14:00:00Z").await;
     round(&mut reminders, "2026-12-01T14:01:00Z").await;
     assert_eq!(bench.sent().await, [CHECK_IN]);
 
     // Up at 15:01: too late to be of use; not recorded either.
-    let late = Bench::in_berlin(&state_file(&day(Some("2026-11-30")), &day(None))).await;
+    let late = Bench::in_berlin((Some("2026-11-30"), None)).await;
     let mut reminders = late.start().await;
     round(&mut reminders, "2026-12-01T14:01:00Z").await;
     assert!(late.sent().await.is_empty());
-    assert_eq!(late.saved()["last_digest"], "2026-11-30");
+    assert_eq!(
+        late.saved("last_digest").await.as_deref(),
+        Some("2026-11-30")
+    );
 }
 
 #[tokio::test]
 async fn the_summary_goes_out_on_sunday_evening_once_and_is_made_up_that_evening_only() {
     // Sunday 6 December 2026 at 18:00; that day's check-in is out.
-    let state = state_file(&day(Some("2026-12-06")), &day(Some("2026-11-29")));
-    let bench = Bench::in_berlin(&state).await;
+    let state = (Some("2026-12-06"), Some("2026-11-29"));
+    let bench = Bench::in_berlin(state).await;
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-12-06T16:59:00Z").await;
     assert!(bench.sent().await.is_empty());
     round(&mut reminders, "2026-12-06T17:00:00Z").await;
     round(&mut reminders, "2026-12-06T17:01:00Z").await;
     assert_eq!(bench.sent().await, [SUMMARY]);
-    assert_eq!(bench.saved()["last_weekly"], "2026-12-06");
+    assert_eq!(
+        bench.saved("last_weekly").await.as_deref(),
+        Some("2026-12-06")
+    );
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-12-06T20:00:00Z").await;
     assert_eq!(bench.sent().await, [SUMMARY]);
 
     // Down until 23:59: made up.
-    let late = Bench::in_berlin(&state).await;
+    let late = Bench::in_berlin(state).await;
     let mut reminders = late.start().await;
     round(&mut reminders, "2026-12-06T22:59:00Z").await;
     assert_eq!(late.sent().await, [SUMMARY]);
     // Down until Monday: not.
-    let missed = Bench::in_berlin(&state).await;
+    let missed = Bench::in_berlin(state).await;
     let mut reminders = missed.start().await;
     round(&mut reminders, "2026-12-06T23:00:00Z").await;
     assert!(missed.sent().await.is_empty());
-    assert_eq!(missed.saved()["last_weekly"], "2026-11-29");
+    assert_eq!(
+        missed.saved("last_weekly").await.as_deref(),
+        Some("2026-11-29")
+    );
 }
 
 /// The house's zone is the configured one (else TZ, else Berlin), not the container's: a house
@@ -175,14 +241,17 @@ async fn the_summary_goes_out_on_sunday_evening_once_and_is_made_up_that_evening
 #[tokio::test]
 async fn the_check_in_follows_the_houses_zone_not_the_containers() {
     // Pacific/Kiritimati is UTC+14: 09:00 on 1 December there is 19:00 UTC on 30 November.
-    let state = state_file(&day(Some("2026-11-30")), &day(None));
-    let bench = Bench::new(&state, "Pacific/Kiritimati").await;
+    let state = (Some("2026-11-30"), None);
+    let bench = Bench::new(state, "Pacific/Kiritimati").await;
     let mut reminders = bench.start().await;
     round(&mut reminders, "2026-11-30T18:59:00Z").await;
     assert!(bench.sent().await.is_empty());
     round(&mut reminders, "2026-11-30T19:00:00Z").await;
     assert_eq!(bench.sent().await, [CHECK_IN]);
-    assert_eq!(bench.saved()["last_digest"], "2026-12-01");
+    assert_eq!(
+        bench.saved("last_digest").await.as_deref(),
+        Some("2026-12-01")
+    );
     // 09:00 in Berlin that day is 22:00 there: nothing more.
     round(&mut reminders, "2026-12-01T08:00:00Z").await;
     assert_eq!(bench.sent().await, [CHECK_IN]);
@@ -193,7 +262,7 @@ async fn the_check_in_follows_the_houses_zone_not_the_containers() {
 #[tokio::test]
 async fn the_status_file_shows_when_each_posting_is_due() {
     use mxbot_common::supervise;
-    let bench = Bench::in_berlin(&state_file(&day(Some("2026-11-30")), &day(None))).await;
+    let bench = Bench::in_berlin((Some("2026-11-30"), None)).await;
     let alive = supervise::report("reminders under test");
     let mut reminders = bench.start().await.report_to(&alive);
     round(&mut reminders, "2026-12-01T08:00:00Z").await;

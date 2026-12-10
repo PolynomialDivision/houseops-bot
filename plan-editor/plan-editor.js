@@ -24,6 +24,7 @@
       'hint.split': 'Click two points on the outline of the selected room. Esc cancels.', 'hint.splitNoRoom': 'Select exactly one room first, then click two points on its outline.',
       'hint.opening': 'Click on a wall to place it. Esc returns to Select.',
       mixed: '— mixed —', none: '—', auto: 'automatic', 'auto.is': 'automatic ({v})', yes: 'yes', ok: 'OK', cancel: 'Cancel', close: 'Close',
+      'f.number': 'Number', 'f.numberHelp': 'What the house calls the room (e.g. 1.03); shown before the name.',
       'f.name': 'Name', 'f.kind': 'Kind', 'f.section': 'Section', 'f.private': 'Private', 'f.state': 'State', 'f.confidence': 'Confidence',
       'f.source': 'Source', 'f.note': 'Note', 'f.type': 'Type', 'f.width': 'Width (m)', 'f.status': 'Status', 'f.level': 'Level',
       'f.id': 'ID', 'f.x': 'x (m)', 'f.y': 'y (m)', 'f.variant': 'Variant', 'f.stack': 'Stack', 'f.rooms': 'Rooms', 'f.floors': 'On floors',
@@ -74,7 +75,8 @@
       'v.unknown-section': 'Room {room}: unknown section {section}.', 'v.missing-vertex': 'Room {room} uses unknown vertex {vertex}.',
       'v.outline-open': 'Outline of {room} is not closed (fewer than 3 or repeated vertices).', 'v.self-intersect': 'Outline of {room} crosses itself.',
       'v.overlap': 'Rooms {room} and {other} overlap.', 'v.retired-in-use': 'Id {id} is retired but still in use.', 'v.unused-vertex': 'Vertex {vertex} is not used by any room.',
-      'v.edge-unused': 'Wall setting {edge} belongs to no outline.', 'v.opening-far': 'Opening {opening} is {dist} m from the nearest wall (max 0.4).'
+      'v.edge-unused': 'Wall setting {edge} belongs to no outline.', 'v.opening-far': 'Opening {opening} is {dist} m from the nearest wall (max 0.4).',
+      'v.empty-number': 'Room {room} has an empty number.', 'v.dup-number': 'Number {number} is used by {other} and {room}.'
     },
     de: {
       'app.title': 'Planeditor', open: 'Öffnen…', save: 'Speichern', exportSvg: 'SVG exportieren', undo: 'Rückgängig (Strg+Z)', redo: 'Wiederholen (Strg+Umschalt+Z)',
@@ -89,6 +91,7 @@
       'hint.split': 'Zwei Punkte auf dem Umriss des gewählten Raums anklicken. Esc bricht ab.', 'hint.splitNoRoom': 'Erst genau einen Raum auswählen, dann zwei Punkte auf seinem Umriss anklicken.',
       'hint.opening': 'Auf eine Wand klicken, um sie zu setzen. Esc kehrt zu Auswählen zurück.',
       mixed: '— gemischt —', none: '—', auto: 'automatisch', 'auto.is': 'automatisch ({v})', yes: 'ja', ok: 'OK', cancel: 'Abbrechen', close: 'Schließen',
+      'f.number': 'Nummer', 'f.numberHelp': 'Wie das Haus den Raum nennt (z. B. 1.03); steht vor dem Namen.',
       'f.name': 'Name', 'f.kind': 'Art', 'f.section': 'Gebäudeteil', 'f.private': 'Privat', 'f.state': 'Zustand', 'f.confidence': 'Sicherheit',
       'f.source': 'Quelle', 'f.note': 'Notiz', 'f.type': 'Typ', 'f.width': 'Breite (m)', 'f.status': 'Status', 'f.level': 'Ebene',
       'f.id': 'ID', 'f.x': 'x (m)', 'f.y': 'y (m)', 'f.variant': 'Variante', 'f.stack': 'Stapel', 'f.rooms': 'Räume', 'f.floors': 'In Geschossen',
@@ -139,7 +142,8 @@
       'v.unknown-section': 'Raum {room}: unbekannter Gebäudeteil {section}.', 'v.missing-vertex': 'Raum {room} nutzt unbekannten Punkt {vertex}.',
       'v.outline-open': 'Umriss von {room} ist nicht geschlossen (weniger als 3 oder doppelte Punkte).', 'v.self-intersect': 'Umriss von {room} schneidet sich selbst.',
       'v.overlap': 'Räume {room} und {other} überlappen.', 'v.retired-in-use': 'ID {id} ist stillgelegt, wird aber noch verwendet.', 'v.unused-vertex': 'Punkt {vertex} gehört zu keinem Raum.',
-      'v.edge-unused': 'Wandeinstellung {edge} gehört zu keinem Umriss.', 'v.opening-far': 'Öffnung {opening} ist {dist} m von der nächsten Wand entfernt (max. 0,4).'
+      'v.edge-unused': 'Wandeinstellung {edge} gehört zu keinem Umriss.', 'v.opening-far': 'Öffnung {opening} ist {dist} m von der nächsten Wand entfernt (max. 0,4).',
+      'v.empty-number': 'Raum {room} hat eine leere Nummer.', 'v.dup-number': 'Nummer {number} haben {other} und {room}.'
     }
   };
 
@@ -574,6 +578,11 @@
     const set = (k, v) => commit('setRoomProps', { floor: f.id, stacks, props: { [k]: v } });
     box.appendChild(el('h3', { text: rooms.length === 1 ? t('h.room', { id: rooms[0].id }) : t('h.rooms', { n: rooms.length }) }));
     const sections = [['', t('none')]].concat((S.model.sections || []).map((s) => [s.id, s.name ? s.name + ' (' + s.id + ')' : s.id]));
+    const num = textBox(common(rooms, 'number', ''), (v) => set('number', v));
+    num.title = t('f.numberHelp');
+    num.setAttribute('aria-label', t('f.number'));
+    num.classList.add('room-number');
+    box.appendChild(field(t('f.number'), num));
     box.appendChild(field(t('f.name'), textBox(common(rooms, 'name', ''), (v) => set('name', v))));
     box.appendChild(field(t('f.kind'), selectBox(enumOptions('kind'), common(rooms, 'kind', 'room'), (v) => set('kind', v))));
     box.appendChild(field(t('f.section'), selectBox(sections, common(rooms, 'section', ''), (v) => set('section', v))));
@@ -1124,7 +1133,8 @@
     load: (m, opts) => loadModel(H.parse(m), opts),
     commit, undo, redo, setFloor, setTool, fit: () => { fitView(); applyView(); },
     toScreen: (p) => { const r = canvasRect(); return [r.left + (p[0] - S.view[0]) * r.width / S.view[2], r.top + (p[1] - S.view[1]) * r.height / S.view[3]]; },
-    model: () => S.model, floorId: () => S.floorId, selection: () => S.sel
+    model: () => S.model, floorId: () => S.floorId, selection: () => S.sel,
+    select: (type, ids) => { select(type, ids); render(); }
   };
   boot();
 })();

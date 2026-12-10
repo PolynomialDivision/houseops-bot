@@ -69,6 +69,8 @@ COPY --from=builder  /houseops-bot            /usr/local/bin/houseops-bot
 
 VOLUME /app/store
 VOLUME /app/config
+# The building model ([building] model) comes in as a read-only volume of its own, e.g.
+# /app/building: never part of the image.
 EXPOSE 8093
 WORKDIR /app
 CMD ["houseops-bot", "/app/config/config.toml"]
