@@ -621,6 +621,59 @@ async fn the_page_is_in_the_visitors_language() {
     assert!(page.contains("<html lang=\"uk\">"));
 }
 
+#[tokio::test]
+async fn a_page_refused_says_why_in_the_visitors_language() {
+    let site = site().await;
+    let guest = Some(("guest", "visitors"));
+    for (path, who, status, texts) in [
+        (
+            "/",
+            guest,
+            StatusCode::FORBIDDEN,
+            [
+                "Dein Login darf diese Website nicht benutzen.",
+                "Your login may not use this website.",
+                "Твоєму обліковому запису не дозволено користуватися цим вебсайтом.",
+            ],
+        ),
+        (
+            "/q/r/1-k",
+            None,
+            StatusCode::UNAUTHORIZED,
+            [
+                "Melde dich mit deinem Login des Hauses an.",
+                "Sign in with your house login.",
+                "Увійди зі своїм обліковим записом будинку.",
+            ],
+        ),
+        (
+            "/q/r/9-z",
+            KIM,
+            StatusCode::NOT_FOUND,
+            [
+                "Diesen Ort gibt es im Haus nicht mehr.",
+                "This place is not in the building any more.",
+                "Цього місця в будинку вже немає.",
+            ],
+        ),
+        (
+            "/q/d/99",
+            KIM,
+            StatusCode::NOT_FOUND,
+            [
+                "Dieses Gerät ist nicht mehr in Betrieb.",
+                "This device is not in service any more.",
+                "Цей пристрій уже не використовується.",
+            ],
+        ),
+    ] {
+        for (lang, text) in ["de", "en", "uk"].into_iter().zip(texts) {
+            let answer = seen(&site, path, who, lang).await;
+            assert_eq!(answer, (status, text.to_owned()), "{path} {lang}");
+        }
+    }
+}
+
 /// strings.js as (language, its table).
 fn strings() -> Vec<(&'static str, BTreeMap<&'static str, &'static str>)> {
     let (_, js) = page_asset("js/strings.js").unwrap();

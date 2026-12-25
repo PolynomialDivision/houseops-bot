@@ -305,15 +305,71 @@ fn asset(content_type: &'static str, body: &'static str) -> Response {
     response
 }
 
+/// What a browser that asked for a page reads instead, by the error's code. The English is the
+/// API's.
+const REFUSED: &lang::Texts = &[
+    (
+        "sign_in",
+        "Melde dich mit deinem Login des Hauses an.",
+        "Sign in with your house login.",
+        "Увійди зі своїм обліковим записом будинку.",
+    ),
+    (
+        "proxy",
+        "Nur über die Website des Hauses.",
+        "Only through the house's website.",
+        "Лише через вебсайт будинку.",
+    ),
+    (
+        "not_allowed",
+        "Dein Login darf diese Website nicht benutzen.",
+        "Your login may not use this website.",
+        "Твоєму обліковому запису не дозволено користуватися цим вебсайтом.",
+    ),
+    (
+        "no_building",
+        "Vom Haus gibt es hier keinen Plan.",
+        "There is no building model.",
+        "Плану будинку тут немає.",
+    ),
+    (
+        "no_place",
+        "Diesen Ort gibt es im Haus nicht mehr.",
+        "This place is not in the building any more.",
+        "Цього місця в будинку вже немає.",
+    ),
+    (
+        "no_device",
+        "Dieses Gerät ist nicht mehr in Betrieb.",
+        "This device is not in service any more.",
+        "Цей пристрій уже не використовується.",
+    ),
+];
+
+/// An error where a page was asked for: a sentence in the visitor's language.
+fn refused(error: ApiError, headers: &HeaderMap, query: &RawQuery) -> Response {
+    let lang = lang::pick(headers, query.0.as_deref(), Lang::De);
+    let words = match error.code {
+        Some(code) if REFUSED.iter().any(|(known, ..)| *known == code) => {
+            lang::text(REFUSED, lang, code).to_owned()
+        }
+        _ => error.message,
+    };
+    let mut response = (error.status, words).into_response();
+    site::page_headers(response.headers_mut(), API_CSP);
+    response
+}
+
 /// The page, in the visitor's language (`<html lang>`); the house bar's link home in it.
-async fn index(State(web): State<WebState>, who: Result<Who, ApiError>) -> Response {
+async fn index(
+    State(web): State<WebState>,
+    who: Result<Who, ApiError>,
+    headers: HeaderMap,
+    query: RawQuery,
+) -> Response {
     let who = match who {
         Ok(who) => who,
-        Err(refused) => {
-            let mut response = (refused.status, refused.message).into_response();
-            site::page_headers(response.headers_mut(), API_CSP);
-            return response;
-        }
+        Err(error) => return refused(error, &headers, &query),
     };
     let (home_url, home_name) = web.home.clone().unwrap_or_default();
     let page = INDEX

@@ -3,41 +3,63 @@
 //! codes to print as SVG, with the place's name under each.
 
 use axum::{
-    extract::{Path, State},
-    http::{header, HeaderValue},
+    extract::{Path, RawQuery, State},
+    http::{header, HeaderMap, HeaderValue},
     response::{IntoResponse, Redirect, Response},
     Json,
 };
 use mxbot_common::web::site;
 use serde_json::{json, Value};
 
-use super::{ApiError, WebState, Who};
+use super::{refused, ApiError, Web, WebState, Who};
 use crate::store;
 
 /// `/q/r/<room>` → the report form for that place.
 pub async fn room_link(
     State(web): State<WebState>,
-    _who: Who,
+    who: Result<Who, ApiError>,
+    headers: HeaderMap,
+    query: RawQuery,
     Path(room): Path<String>,
-) -> Result<Redirect, ApiError> {
+) -> Response {
+    match who.and_then(|_| room_form(&web, &room)) {
+        Ok(form) => form.into_response(),
+        Err(error) => refused(error, &headers, &query),
+    }
+}
+
+fn room_form(web: &Web, room: &str) -> Result<Redirect, ApiError> {
     let places = web
         .house
         .places()
         .ok_or_else(|| ApiError::not_found("There is no building model.").code("no_building"))?;
-    if !places.exists(&room) {
+    if !places.exists(room) {
         return Err(
             ApiError::not_found("This place is not in the building any more.").code("no_place"),
         );
     }
-    Ok(Redirect::to(&format!("/#/report?place={}", encode(&room))))
+    Ok(Redirect::to(&format!("/#/report?place={}", encode(room))))
 }
 
 /// `/q/d/<device>` → the report form for that device.
 pub async fn device_link(
     State(web): State<WebState>,
-    _who: Who,
+    who: Result<Who, ApiError>,
+    headers: HeaderMap,
+    query: RawQuery,
     Path(device): Path<i64>,
-) -> Result<Redirect, ApiError> {
+) -> Response {
+    let form = match who {
+        Ok(_) => device_form(&web, device).await,
+        Err(error) => Err(error),
+    };
+    match form {
+        Ok(form) => form.into_response(),
+        Err(error) => refused(error, &headers, &query),
+    }
+}
+
+async fn device_form(web: &Web, device: i64) -> Result<Redirect, ApiError> {
     let found = web.house.read(move |c| store::device(c, device)).await?;
     if found.is_none_or(|d| d.retired_at.is_some()) {
         return Err(

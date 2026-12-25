@@ -38,17 +38,18 @@ change. The history and the cards name the same person on the website and in Mat
 **Writes** (`POST`, `PATCH`, `DELETE`) also need `X-HouseOps: 1` (a form on another site
 cannot send it) and an account; otherwise `403`.
 
-**Language.** `?lang=de|en|uk`, the house-wide `house_lang` cookie, else `Accept-Language`
-(German, else English). It sets `<html lang>` and `GET /api/me`'s `lang`; the API's own
-texts are English.
+**Language.** `?lang=de|en|uk`, the house-wide `house_lang` cookie, `Accept-Language`, else
+German. It sets `<html lang>` and `GET /api/me`'s `lang`, and what a browser reads that gets
+no page (`/` and the QR links refused); the API's own texts are English.
 
 ## Answers
 
 * JSON (`application/json`), with `Cache-Control: no-store` and a policy of
   `default-src 'none'; frame-ancestors 'none'`.
-* Errors are `{"error": "<a sentence for people>"}`, in English. What people can meet also has
-  a `"code"` that never changes (`"no_item"`, `"too_large"`, …): the page says those in its
-  language (`err.<code>` in `assets/js/strings.js`). A place several rooms fit also has
+* Errors are `{"error": "<a sentence for people>"}`, in English (for `/` and the QR links just
+  the sentence, in the visitor's language). What people can meet also has a `"code"` that
+  never changes (`"no_item"`, `"too_large"`, …): the page says those in its language
+  (`err.<code>` in `assets/js/strings.js`). A place several rooms fit also has
   `"candidates": ["1.01 Kitchen · 1st floor", …]`.
   * `400`: a bad request (an unknown field, a bad value, a place the building does not have,
     a point outside its room).
