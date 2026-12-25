@@ -18,10 +18,13 @@ async function call(method, path, body, isForm) {
   }
   let res;
   try {
-    res = await fetch(path, { method, headers, body: payload, credentials: 'same-origin', cache: 'no-store' });
+    res = await fetch(path, { method, headers, body: payload, credentials: 'same-origin', cache: 'no-store', redirect: 'manual' });
   } catch (e) {
     throw new ApiError(0, 'offline');
   }
+  // The API never redirects: this is the proxy sending an expired login to the sign-in page.
+  // Followed, it would fail at the page's connect-src and read as offline.
+  if (res.type === 'opaqueredirect') throw new ApiError(401, 'signed out');
   if (res.status === 204) return null;
   let data = null;
   const text = await res.text();
