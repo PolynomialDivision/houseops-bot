@@ -38,7 +38,7 @@ change. The history and the cards name the same person on the website and in Mat
 **Writes** (`POST`, `PATCH`, `DELETE`) also need `X-HouseOps: 1` (a form on another site
 cannot send it) and an account; otherwise `403`.
 
-**Language.** `?lang=de|en`, the house-wide `house_lang` cookie, else `Accept-Language`
+**Language.** `?lang=de|en|uk`, the house-wide `house_lang` cookie, else `Accept-Language`
 (German, else English). It sets `<html lang>` and `GET /api/me`'s `lang`; the API's own
 texts are English.
 
@@ -100,7 +100,7 @@ The visitor and what the page needs once:
     "name": "Our House", "building": true, "directory": true,
     "public_url": "https://house.example.org",
     "locations": ["Kitchen", "…"],
-    "kinds": [{"key": "damage", "label": "Damage", "label_de": "Schaden", "emoji": "💥"}, …],
+    "kinds": [{"key": "damage", "label": "Damage", "label_de": "Schaden", "label_uk": "Пошкодження", "emoji": "💥"}, …],
     "default_kind": "task"
   },
   "statuses": [{"key": "open", "label": "Open"}, …],

@@ -18,7 +18,7 @@ Deliberately simple: an item is a sentence, everything else is optional.
 ```
 
 `#word` sets a kind (`#damage`, `#fault`, `#repair`, `#task`, `#maintenance`, the German
-labels too) or a place: with a building model a floor or room by its number, ID or name
+and Ukrainian labels too) or a place: with a building model a floor or room by its number, ID or name
 (`#1.03`, `#kitchen`, `#1st_floor`; several fitting: the bot asks which), without one any
 words (`#roof_terrace`). `!urgent`, `!high`, `!low` set the priority. A photo captioned
 `!task …` reports an item with that photo.

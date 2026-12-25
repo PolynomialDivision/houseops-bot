@@ -317,7 +317,7 @@ async fn index(State(web): State<WebState>, who: Result<Who, ApiError>) -> Respo
     };
     let (home_url, home_name) = web.home.clone().unwrap_or_default();
     let page = INDEX
-        .replace("{{lang}}", ui_lang(who.lang).code())
+        .replace("{{lang}}", who.lang.code())
         .replace("{{v}}", assets_version())
         .replace("{{house}}", &html_escape(&web.house.config().name))
         .replace("{{home_url}}", &html_escape(&home_url))
@@ -334,14 +334,6 @@ async fn index(State(web): State<WebState>, who: Result<Who, ApiError>) -> Respo
 
 fn html_escape(s: &str) -> String {
     mxbot_common::format::html_escape(s)
-}
-
-/// The page speaks German and English; Ukrainian visitors get English.
-pub fn ui_lang(lang: Lang) -> Lang {
-    match lang {
-        Lang::De => Lang::De,
-        _ => Lang::En,
-    }
 }
 
 // ── Who asks ────────────────────────────────────────────────────────────────

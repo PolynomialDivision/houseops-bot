@@ -13,7 +13,7 @@ use mxbot_common::web::site;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{query_pairs, ui_lang, ApiError, Body, WebState, Who};
+use super::{query_pairs, ApiError, Body, WebState, Who};
 use crate::{
     domain::{
         nullable, Device, DeviceFields, DeviceState, Draft, Event, EventType, Item, ItemChange,
@@ -166,7 +166,7 @@ pub async fn me(State(web): State<WebState>, who: Who) -> ApiResult {
         "admin": who.admin,
         "can_write": who.account.is_some(),
         "groups": who.person.groups,
-        "lang": ui_lang(who.lang).code(),
+        "lang": who.lang.code(),
         "today": house.today(),
         "preview": web.is_preview(),
         "house": {

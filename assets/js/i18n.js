@@ -1,12 +1,14 @@
-// The page's words, German and English: one table per language (strings.js keeps them apart
-// from the mechanics here). The language is the page's <html lang>, which the server chose by
-// the house's convention (?lang=, the house_lang cookie, the browser).
+// The page's words, German, English and Ukrainian: one table per language (strings.js keeps them
+// apart from the mechanics here). The language is the page's <html lang>, which the server chose
+// by the house's convention (?lang=, the house_lang cookie, the browser).
 import { S } from './store.js';
-import { de, en } from './strings.js';
+import { de, en, uk } from './strings.js';
 
-export const lang = document.documentElement.lang === 'de' ? 'de' : 'en';
-const table = lang === 'de' ? de : en;
-const locale = lang === 'de' ? 'de-DE' : 'en-GB';
+const TABLES = { de, en, uk };
+export const lang = TABLES[document.documentElement.lang] ? document.documentElement.lang : 'en';
+const table = TABLES[lang];
+const locale = { de: 'de-DE', en: 'en-GB', uk: 'uk-UA' }[lang];
+const plural = new Intl.PluralRules(locale);
 
 export function t(key, params) {
   let s = table[key];
@@ -16,9 +18,10 @@ export function t(key, params) {
   return s;
 }
 
-/** A count with the right form: key.one / key.other, {n} in it. */
+/** A count with the right form: key.one / key.few / key.other, {n} in it. */
 export function tn(key, n, params) {
-  return t(key + (n === 1 ? '.one' : '.other'), Object.assign({ n: fmtNum(n) }, params || {}));
+  const form = key + '.' + plural.select(n);
+  return t(table[form] != null ? form : key + '.other', Object.assign({ n: fmtNum(n) }, params || {}));
 }
 
 export const fmtNum = (n) => new Intl.NumberFormat(locale).format(n);
@@ -27,7 +30,7 @@ export function kind(key) {
   const k = ((S.me && S.me.house.kinds) || []).find((x) => x.key === key);
   return k || { key, label: key || '—', emoji: '•' };
 }
-export const kindLabel = (key) => { const k = kind(key); return (lang === 'de' && k.label_de) || k.label; };
+export const kindLabel = (key) => { const k = kind(key); return k['label_' + lang] || k.label; };
 export const kindEmoji = (key) => kind(key).emoji || '•';
 export const statusLabel = (s) => t('status.' + s);
 export const priorityLabel = (p) => t('prio.' + p);

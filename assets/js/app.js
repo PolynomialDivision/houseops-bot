@@ -170,7 +170,7 @@ function shell() {
     homeUrl ? h('a', { class: 'h-home', href: homeUrl, title: t('home.title') }, h('span', { aria: { hidden: 'true' }, text: '⌂' }), ' ', homeName) : null,
     brand,
     h('nav', { class: 'h-lang', aria: { label: t('lang.label') } },
-      ...[['de', 'DE'], ['en', 'EN']].map(([code, label]) => h('a', {
+      ...[['de', 'DE'], ['en', 'EN'], ['uk', 'УКР']].map(([code, label]) => h('a', {
         href: '?lang=' + code + location.hash, hreflang: code, lang: code, text: label,
         aria: { current: code === lang ? 'true' : null },
         on: { click: (e) => { e.preventDefault(); location.href = '?lang=' + code + location.hash; } },

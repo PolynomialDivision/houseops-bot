@@ -63,6 +63,9 @@ pub struct Kind {
     /// The label on the website in German; without it `label`.
     #[serde(default)]
     pub label_de: Option<String>,
+    /// The same in Ukrainian.
+    #[serde(default)]
+    pub label_uk: Option<String>,
     pub emoji: String,
 }
 
@@ -128,17 +131,24 @@ fn default_locations() -> Vec<String> {
 /// Kinds about the building (cleaning, shopping and the calendar are other bots').
 pub fn default_kinds() -> Vec<Kind> {
     [
-        ("damage", "Damage", "Schaden", "💥"),
-        ("fault", "Fault", "Störung", "⚠️"),
-        ("repair", "Repair", "Reparatur", "🔧"),
-        ("task", "Task", "Aufgabe", "📋"),
-        ("maintenance", "Maintenance", "Wartung", "🛠️"),
+        ("damage", "Damage", "Schaden", "Пошкодження", "💥"),
+        ("fault", "Fault", "Störung", "Несправність", "⚠️"),
+        ("repair", "Repair", "Reparatur", "Ремонт", "🔧"),
+        ("task", "Task", "Aufgabe", "Завдання", "📋"),
+        (
+            "maintenance",
+            "Maintenance",
+            "Wartung",
+            "Обслуговування",
+            "🛠️",
+        ),
     ]
     .into_iter()
-    .map(|(key, label, de, emoji)| Kind {
+    .map(|(key, label, de, uk, emoji)| Kind {
         key: key.to_owned(),
         label: label.to_owned(),
         label_de: Some(de.to_owned()),
+        label_uk: Some(uk.to_owned()),
         emoji: emoji.to_owned(),
     })
     .collect()

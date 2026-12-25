@@ -26,7 +26,7 @@ pub struct Quick {
     pub place: Option<String>,
 }
 
-/// The kind `word` names: a key, or a label in English or German, any case.
+/// The kind `word` names: a key, or a label in any of the page's languages, any case.
 pub fn kind_from_word(word: &str, house: &HouseConfig) -> Option<String> {
     let norm = word.replace(['_', '-'], " ").trim().to_lowercase();
     house
@@ -35,9 +35,10 @@ pub fn kind_from_word(word: &str, house: &HouseConfig) -> Option<String> {
         .find(|k| {
             k.key.to_lowercase() == norm
                 || k.label.to_lowercase() == norm
-                || k.label_de
-                    .as_deref()
-                    .is_some_and(|l| l.to_lowercase() == norm)
+                || [&k.label_de, &k.label_uk]
+                    .into_iter()
+                    .flatten()
+                    .any(|l| l.to_lowercase() == norm)
         })
         .map(|k| k.key.clone())
 }
@@ -469,6 +470,11 @@ mod tests {
         .unwrap();
         assert_eq!(q.title, "Leaves in the gutter");
         assert_eq!(q.place.as_deref(), Some("roof terrace"));
+        assert_eq!(q.kind.as_deref(), Some("maintenance"));
+
+        // and so is a Ukrainian one
+        let q = parse_quick("Котел шумить #обслуговування", &house()).unwrap();
+        assert_eq!(q.title, "Котел шумить");
         assert_eq!(q.kind.as_deref(), Some("maintenance"));
 
         // "#3" and exclamation marks in prose stay in the title.

@@ -22,26 +22,31 @@ default_kind = "task"
 key = "damage"
 label = "Damage"
 label_de = "Schaden"
+label_uk = "Пошкодження"
 emoji = "💥"
 [[house.kinds]]
 key = "fault"
 label = "Fault"
 label_de = "Störung"
+label_uk = "Несправність"
 emoji = "⚠️"
 [[house.kinds]]
 key = "repair"
 label = "Repair"
 label_de = "Reparatur"
+label_uk = "Ремонт"
 emoji = "🔧"
 [[house.kinds]]
 key = "task"
 label = "Task"
 label_de = "Aufgabe"
+label_uk = "Завдання"
 emoji = "📋"
 [[house.kinds]]
 key = "maintenance"
 label = "Maintenance"
 label_de = "Wartung"
+label_uk = "Обслуговування"
 emoji = "🛠️"
 
 [web]

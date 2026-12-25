@@ -42,7 +42,7 @@ export function mount(main) {
       h('section', { class: 'me-section' },
         h('h2', { text: t('me.language') }),
         h('div', { class: 'segmented', attrs: { role: 'group', 'aria-label': t('me.language') } },
-          [['de', 'Deutsch'], ['en', 'English']].map(([code, label]) => h('button', { type: 'button', class: 'seg', lang: code, aria: { pressed: String(code === lang) }, text: label, on: { click: () => switchTo(code) } })))));
+          [['de', 'Deutsch'], ['en', 'English'], ['uk', 'Українська']].map(([code, label]) => h('button', { type: 'button', class: 'seg', lang: code, aria: { pressed: String(code === lang) }, text: label, on: { click: () => switchTo(code) } })))));
   }
   function adminTile(section, ic, title, hint) {
     return h('a', { class: 'admin-tile', href: '#/admin/' + section },

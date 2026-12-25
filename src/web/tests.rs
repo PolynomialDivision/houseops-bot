@@ -1,7 +1,10 @@
 //! The website against requests as the proxy sends them: who gets in, who may write, what
 //! residents and admins see, and the API's round trips.
 
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use axum::{
     body::Body as HttpBody,
@@ -562,4 +565,108 @@ fn query_values_are_decoded() {
             ("cut".to_owned(), "%4".to_owned()),
         ]
     );
+}
+
+// ── The language ────────────────────────────────────────────────────────────
+
+/// What a browser asking for `path` in `lang` (its Accept-Language) gets to see.
+async fn seen(
+    site: &Site,
+    path: &str,
+    who: Option<(&str, &str)>,
+    lang: &str,
+) -> (StatusCode, String) {
+    let mut req = request(Method::GET, path, who, None);
+    req.headers_mut()
+        .insert(header::ACCEPT_LANGUAGE, lang.parse().unwrap());
+    let response = site.router.clone().oneshot(req).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn the_page_is_in_the_visitors_language() {
+    let site = site().await;
+    for (lang, code) in [("de-AT", "de"), ("en-GB", "en"), ("uk-UA,en;q=0.5", "uk")] {
+        let (_, page) = seen(&site, "/", KIM, lang).await;
+        assert!(page.contains(&format!("<html lang=\"{code}\">")), "{lang}");
+        let (_, me) = seen(&site, "/api/me", KIM, lang).await;
+        let me: Value = serde_json::from_str(&me).unwrap();
+        assert_eq!(me["lang"], code, "{lang}");
+    }
+    // the page's own switcher
+    let (_, page) = seen(&site, "/?lang=uk", KIM, "de").await;
+    assert!(page.contains("<html lang=\"uk\">"));
+}
+
+/// strings.js as (language, its table).
+fn strings() -> Vec<(&'static str, BTreeMap<&'static str, &'static str>)> {
+    let (_, js) = page_asset("js/strings.js").unwrap();
+    js.split("export const ")
+        .skip(1)
+        .map(|block| {
+            let (lang, rest) = block.split_once(" = {").unwrap();
+            let (mut rest, _) = rest.split_once("\n};").unwrap();
+            let mut table = BTreeMap::new();
+            loop {
+                rest = rest.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+                if rest.is_empty() {
+                    return (lang, table);
+                }
+                let (key, text) = rest.split_once(':').unwrap();
+                let (text, after) = text
+                    .trim_start()
+                    .strip_prefix('\'')
+                    .and_then(|t| t.split_once('\''))
+                    .unwrap_or_else(|| panic!("{lang}: {key} is no text in single quotes"));
+                let key = key.trim_matches('\'');
+                assert!(!text.is_empty() && !text.contains('\\'), "{lang}: {key}");
+                assert!(table.insert(key, text).is_none(), "{lang}: {key} twice");
+                rest = after;
+            }
+        })
+        .collect()
+}
+
+/// The `{…}` of a text.
+fn placeholders(text: &str) -> BTreeSet<&str> {
+    text.split('{')
+        .skip(1)
+        .map(|part| part.split_once('}').unwrap().0)
+        .collect()
+}
+
+#[test]
+fn every_text_of_the_page_is_there_in_every_language() {
+    let tables = strings();
+    let languages: Vec<&str> = tables.iter().map(|(lang, _)| *lang).collect();
+    assert_eq!(languages, ["en", "de", "uk"]);
+    let en = &tables[0].1;
+    assert!(en.len() > 300, "{}", en.len());
+    // Ukrainian counts have a form more
+    let counts = en.keys().filter_map(|key| key.strip_suffix(".other"));
+    let few: Vec<String> = counts.map(|key| format!("{key}.few")).collect();
+    for (lang, table) in &tables {
+        let mut keys: BTreeSet<&str> = en.keys().copied().collect();
+        if *lang == "uk" {
+            keys.extend(few.iter().map(String::as_str));
+        }
+        assert_eq!(
+            table.keys().copied().collect::<BTreeSet<_>>(),
+            keys,
+            "{lang}"
+        );
+        for (key, text) in table {
+            let count = key.strip_suffix(".one").or(key.strip_suffix(".few"));
+            let model = count.map_or((*key).to_owned(), |key| format!("{key}.other"));
+            let (mut own, mut wanted) = (placeholders(text), placeholders(en[model.as_str()]));
+            // "every day" needs no number; in Ukrainian .one is for 21 too
+            if key.ends_with(".one") && *lang != "uk" {
+                own.remove("n");
+                wanted.remove("n");
+            }
+            assert_eq!(own, wanted, "{lang}: {key}");
+        }
+    }
 }
