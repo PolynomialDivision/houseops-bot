@@ -1,7 +1,7 @@
 // Shared pieces: the sheet (bottom sheet on phones, side panel on wide screens), toasts,
 // small modal pickers, item cards, badges, the timeline of events, skeletons, empty states.
 import { h, icon, focusFirst, avatar, reducedMotion } from './dom.js';
-import { t, tn, kindEmoji, kindLabel, statusLabel, priorityLabel, dueText, ago, fmtDay, deviceStateLabel, fmtTime } from './i18n.js';
+import { t, tn, kindEmoji, kindLabel, statusLabel, priorityLabel, dueText, ago, fmtDay, deviceStateLabel, errorLabel, fmtTime } from './i18n.js';
 import { S, tone, isOpen, isOverdue, isMine } from './store.js';
 
 // ── toasts ──────────────────────────────────────────────────────────────────
@@ -26,13 +26,15 @@ export function toast(message, opts) {
   return dismiss;
 }
 
-/** An API error in words for people. */
+/** An API error in the page's language: by its code, else what the server says (English). */
 export function errorText(e) {
   if (!e) return t('err.generic');
   if (e.status === 0) return t('err.offline');
   if (e.status === 401) return t('err.signin');
+  if (e.code && errorLabel(e.code)) return errorLabel(e.code);
   if (e.status === 403) return e.message && !/^Forbidden$/.test(e.message) ? e.message : t('err.forbidden');
-  if (e.status === 413) return t('err.tooLarge');
+  if (e.status === 413) return t('err.too_large');
+  if (e.status >= 500) return t('err.generic');
   return e.message || t('err.generic');
 }
 export const fail = (e) => { console.error(e); toast(errorText(e), { tone: 'bad' }); };

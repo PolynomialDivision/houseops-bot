@@ -418,29 +418,30 @@ pub enum ItemChange {
 }
 
 /// Why a request cannot be done, in words for the person who asked (the website answers 404
-/// or 400 with it, Matrix replies with it).
+/// or 400 with it, Matrix replies with it), after a short code that never changes: the page's
+/// own words for it are `err.<code>` in assets/js/strings.js.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    NotFound(String),
-    Invalid(String),
+    NotFound(&'static str, String),
+    Invalid(&'static str, String),
 }
 
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Problem::NotFound(s) | Problem::Invalid(s) => f.write_str(s),
+            Problem::NotFound(_, s) | Problem::Invalid(_, s) => f.write_str(s),
         }
     }
 }
 
 impl std::error::Error for Problem {}
 
-pub fn not_found(what: impl Into<String>) -> anyhow::Error {
-    Problem::NotFound(what.into()).into()
+pub fn not_found(code: &'static str, what: impl Into<String>) -> anyhow::Error {
+    Problem::NotFound(code, what.into()).into()
 }
 
-pub fn invalid(what: impl Into<String>) -> anyhow::Error {
-    Problem::Invalid(what.into()).into()
+pub fn invalid(code: &'static str, what: impl Into<String>) -> anyhow::Error {
+    Problem::Invalid(code, what.into()).into()
 }
 
 /// Whitespace runs as one space, trimmed.

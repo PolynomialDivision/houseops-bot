@@ -362,6 +362,7 @@ impl Who {
                 StatusCode::FORBIDDEN,
                 "Your login has no Matrix account in the house: you can look, not change.",
             )
+            .code("no_account")
         })
     }
 
@@ -379,7 +380,8 @@ impl Who {
             Err(ApiError::new(
                 StatusCode::FORBIDDEN,
                 "Only the house's admins may do this.",
-            ))
+            )
+            .code("admins_only"))
         }
     }
 }
@@ -402,19 +404,22 @@ impl FromRequestParts<WebState> for Who {
                     return Err(ApiError::new(
                         StatusCode::UNAUTHORIZED,
                         "Sign in with your house login.",
-                    ))
+                    )
+                    .code("sign_in"))
                 }
                 Err(Refusal::Proxy) => {
                     return Err(ApiError::new(
                         StatusCode::FORBIDDEN,
                         "Only through the house's website.",
-                    ))
+                    )
+                    .code("proxy"))
                 }
                 Err(Refusal::NotAllowed) => {
                     return Err(ApiError::new(
                         StatusCode::FORBIDDEN,
                         "Your login may not use this website.",
-                    ))
+                    )
+                    .code("not_allowed"))
                 }
             },
         };
@@ -434,11 +439,13 @@ impl FromRequestParts<WebState> for Who {
 
 // ── Errors ──────────────────────────────────────────────────────────────────
 
-/// An answer that is no success: `{"error": "…"}` (and the candidates of an ambiguous place).
+/// An answer that is no success: `{"error": "…"}`, for what people can meet with a `code` that
+/// never changes (crate::domain::Problem), and the candidates of an ambiguous place.
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub code: Option<&'static str>,
     pub candidates: Vec<String>,
 }
 
@@ -447,8 +454,14 @@ impl ApiError {
         ApiError {
             status,
             message: message.into(),
+            code: None,
             candidates: Vec::new(),
         }
+    }
+
+    pub fn code(mut self, code: &'static str) -> ApiError {
+        self.code = Some(code);
+        self
     }
 
     pub fn not_found(message: impl Into<String>) -> ApiError {
@@ -463,8 +476,8 @@ impl ApiError {
 impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> ApiError {
         match e.downcast_ref::<Problem>() {
-            Some(Problem::NotFound(m)) => ApiError::not_found(m.clone()),
-            Some(Problem::Invalid(m)) => ApiError::bad(m.clone()),
+            Some(Problem::NotFound(code, m)) => ApiError::not_found(m.clone()).code(code),
+            Some(Problem::Invalid(code, m)) => ApiError::bad(m.clone()).code(code),
             None => {
                 error!("Website: {e:#}");
                 ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong.")
@@ -476,6 +489,9 @@ impl From<anyhow::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut body = json!({ "error": self.message });
+        if let Some(code) = self.code {
+            body["code"] = json!(code);
+        }
         if !self.candidates.is_empty() {
             body["candidates"] = json!(self.candidates);
         }

@@ -3,7 +3,10 @@
 //! responsibilities, settings, deleting) for admins.
 
 use axum::{
-    extract::{Multipart, Path, RawQuery, State},
+    extract::{
+        multipart::{Multipart, MultipartError},
+        Path, RawQuery, State,
+    },
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
@@ -195,7 +198,7 @@ pub async fn building(State(web): State<WebState>, who: Who) -> ApiResult {
     let places = web
         .house
         .places()
-        .ok_or_else(|| ApiError::not_found("There is no building model."))?;
+        .ok_or_else(|| ApiError::not_found("There is no building model.").code("no_building"))?;
     Ok(Json(json!({
         "name": places.building_name,
         "model": places.model_for(who.admin),
@@ -348,8 +351,9 @@ pub async fn item(State(web): State<WebState>, who: Who, Path(id): Path<i64>) ->
     let house = &web.house;
     let (item, photos, events) = house
         .read(move |c| {
-            let item = store::item(c, id)?
-                .ok_or_else(|| crate::domain::not_found(format!("There is no #{id}.")))?;
+            let item = store::item(c, id)?.ok_or_else(|| {
+                crate::domain::not_found("no_item", format!("There is no #{id}."))
+            })?;
             Ok((item, store::photos_of(c, id)?, store::item_events(c, id)?))
         })
         .await?;
@@ -528,10 +532,10 @@ pub async fn comment(
 ) -> ApiResult<Response> {
     let actor = who.writer(&headers)?.to_owned();
     if c.text.trim().is_empty() {
-        return Err(ApiError::bad("An empty comment."));
+        return Err(ApiError::bad("An empty comment.").code("comment_empty"));
     }
     if c.text.len() > 10_000 {
-        return Err(ApiError::bad("That comment is too long."));
+        return Err(ApiError::bad("That comment is too long.").code("comment_long"));
     }
     web.house
         .change(id, &actor, vec![ItemChange::Comment(c.text)])
@@ -555,20 +559,13 @@ pub async fn add_photo(
     mut form: Multipart,
 ) -> ApiResult<Response> {
     let actor = who.writer(&headers)?.to_owned();
-    while let Some(field) = form
-        .next_field()
-        .await
-        .map_err(|e| ApiError::bad(e.body_text()))?
-    {
+    while let Some(field) = form.next_field().await.map_err(bad_form)? {
         if field.name() != Some("file") {
             continue;
         }
         let file_name = field.file_name().unwrap_or("photo").to_owned();
         let mime = field.content_type().unwrap_or_default().to_owned();
-        let data = field
-            .bytes()
-            .await
-            .map_err(|e| ApiError::bad(e.body_text()))?;
+        let data = field.bytes().await.map_err(bad_form)?;
         let photo = web
             .house
             .add_photo(id, &actor, &file_name, &mime, data.to_vec())
@@ -578,6 +575,15 @@ pub async fn add_photo(
         return Ok(created(v));
     }
     Err(ApiError::bad("No field `file` in the form."))
+}
+
+/// What an upload got wrong.
+fn bad_form(e: MultipartError) -> ApiError {
+    let bad = ApiError::bad(e.body_text());
+    match e.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => bad.code("too_large"),
+        _ => bad,
+    }
 }
 
 /// Whoever added it, or an admin.
@@ -591,13 +597,13 @@ pub async fn remove_photo(
     let pid = photo.clone();
     let found = web.house.read(move |c| store::photo(c, &pid)).await?;
     let Some(found) = found.filter(|p| p.item_id == id) else {
-        return Err(ApiError::not_found("No such photo."));
+        return Err(ApiError::not_found("No such photo.").code("no_photo"));
     };
     if found.added_by != actor && !who.admin {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "Only who added it, or an admin.",
-        ));
+        return Err(
+            ApiError::new(StatusCode::FORBIDDEN, "Only who added it, or an admin.")
+                .code("photo_not_yours"),
+        );
     }
     web.house.remove_photo(id, &photo, &actor).await?;
     Ok(no_content())
@@ -613,7 +619,7 @@ pub async fn photo(
         .house
         .read(move |c| store::photo(c, &pid))
         .await?
-        .ok_or_else(|| ApiError::not_found("No such photo."))?;
+        .ok_or_else(|| ApiError::not_found("No such photo.").code("no_photo"))?;
     let bytes = web.house.photo_bytes(&found).await?;
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
@@ -709,8 +715,9 @@ pub async fn device(State(web): State<WebState>, who: Who, Path(id): Path<i64>) 
     let house = &web.house;
     let (device, items, plans, journal) = house
         .read(move |c| {
-            let device = store::device(c, id)?
-                .ok_or_else(|| crate::domain::not_found(format!("There is no device {id}.")))?;
+            let device = store::device(c, id)?.ok_or_else(|| {
+                crate::domain::not_found("no_device", format!("There is no device {id}."))
+            })?;
             let items = store::items(
                 c,
                 &ItemFilter {
@@ -760,8 +767,9 @@ pub async fn edit_device(
             if let Some(state) = body.state {
                 store::set_device_state(c, id, state, body.note.as_deref(), &actor, now)?;
             }
-            store::device(c, id)?
-                .ok_or_else(|| crate::domain::not_found(format!("There is no device {id}.")))
+            store::device(c, id)?.ok_or_else(|| {
+                crate::domain::not_found("no_device", format!("There is no device {id}."))
+            })
         })
         .await?;
     let view = View::of(house, &who).await?;
@@ -811,7 +819,7 @@ async fn check_device(house: &House, device: Option<Option<i64>>) -> Result<(), 
     if let Some(Some(id)) = device {
         let found = house.read(move |c| store::device(c, id)).await?;
         if found.is_none_or(|d| d.retired_at.is_some()) {
-            return Err(ApiError::bad(format!("There is no device {id}.")));
+            return Err(ApiError::bad(format!("There is no device {id}.")).code("no_device"));
         }
     }
     Ok(())
@@ -859,7 +867,7 @@ pub async fn edit_plan(
         .house
         .read(move |c| store::plan(c, id))
         .await?
-        .ok_or_else(|| ApiError::not_found("No such plan."))?;
+        .ok_or_else(|| ApiError::not_found("No such plan.").code("no_plan"))?;
     let view = View::of(&web.house, &who).await?;
     Ok(Json(view.plan(&web.house, &plan)))
 }
@@ -927,7 +935,7 @@ pub async fn add_responsibility(
         }
         Scope::Kind => {
             if house.config().kind(&target).is_none() {
-                return Err(ApiError::bad(format!("There is no kind {target:?}.")));
+                return Err(ApiError::bad(format!("There is no kind {target:?}.")).code("no_kind"));
             }
         }
     }
@@ -959,7 +967,7 @@ pub async fn remove_responsibility(
     if gone {
         Ok(no_content())
     } else {
-        Err(ApiError::not_found("No such responsibility."))
+        Err(ApiError::not_found("No such responsibility.").code("no_responsibility"))
     }
 }
 

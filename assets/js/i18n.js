@@ -40,6 +40,8 @@ export const deviceKindLabel = (k) => {
   const key = 'dkind.' + String(k || '').trim().toLowerCase();
   return table[key] || en[key] || k || '';
 };
+/** An API error's code in words; '' for one the page does not know. */
+export const errorLabel = (code) => table['err.' + code] || en['err.' + code] || '';
 export const roomKindLabel = (k) => t('rkind.' + (k || 'room'));
 
 const dayFmt = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short' });

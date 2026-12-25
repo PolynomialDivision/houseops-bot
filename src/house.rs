@@ -265,17 +265,19 @@ impl House {
             .filter(|t| !t.is_empty());
         match (&place.place, self.places()) {
             (Some(_), None) => Err(invalid(
+                "no_building",
                 "There is no building model: give the place in words.",
             )),
             (Some(id), Some(places)) => {
                 if !places.exists(id) {
-                    return Err(invalid(format!(
-                        "There is no place {id:?} in the building."
-                    )));
+                    return Err(invalid(
+                        "no_place",
+                        format!("There is no place {id:?} in the building."),
+                    ));
                 }
                 if let Some(point) = place.point {
                     if !places.fits(id, point) {
-                        return Err(invalid("That point is not in that place."));
+                        return Err(invalid("point_outside", "That point is not in that place."));
                     }
                 }
                 Ok(Place {
@@ -286,7 +288,7 @@ impl House {
             }
             (None, _) => {
                 if place.point.is_some() {
-                    return Err(invalid("A point needs a place."));
+                    return Err(invalid("point_outside", "A point needs a place."));
                 }
                 Ok(Place {
                     place: None,
@@ -306,7 +308,7 @@ impl House {
                 .iter()
                 .map(|k| k.key.as_str())
                 .collect();
-            return Err(invalid(format!("Kinds: {}", keys.join(", "))));
+            return Err(invalid("no_kind", format!("Kinds: {}", keys.join(", "))));
         }
         Ok(())
     }
@@ -314,15 +316,17 @@ impl House {
     /// A working group that exists in the directory.
     pub fn check_group(&self, group: &str) -> Result<()> {
         if !self.inner.people.has_group(group) {
-            return Err(invalid(format!(
-                "There is no group {group:?} in the directory."
-            )));
+            return Err(invalid(
+                "no_group",
+                format!("There is no group {group:?} in the directory."),
+            ));
         }
         Ok(())
     }
 
     pub fn check_person(user: &str) -> Result<()> {
-        UserId::parse(user).map_err(|_| invalid(format!("{user:?} is no Matrix ID.")))?;
+        UserId::parse(user)
+            .map_err(|_| invalid("no_person", format!("{user:?} is no Matrix ID.")))?;
         Ok(())
     }
 
@@ -403,7 +407,7 @@ impl House {
         let found = self.read(move |c| store::device(c, id)).await?;
         match found {
             Some(d) if d.retired_at.is_none() => Ok(()),
-            _ => Err(invalid(format!("There is no device {id}."))),
+            _ => Err(invalid("no_device", format!("There is no device {id}."))),
         }
     }
 
@@ -597,7 +601,7 @@ impl House {
     pub async fn photo_bytes(&self, photo: &Photo) -> Result<Vec<u8>> {
         let path = self
             .photo_path(&photo.id)
-            .ok_or_else(|| crate::domain::not_found("no such photo"))?;
+            .ok_or_else(|| crate::domain::not_found("no_photo", "no such photo"))?;
         Ok(tokio::fs::read(path).await?)
     }
 
@@ -612,7 +616,10 @@ impl House {
         data: Vec<u8>,
     ) -> Result<Photo> {
         if data.len() > MAX_PHOTO_BYTES {
-            return Err(invalid("That photo is too big (at most 20 MB)."));
+            return Err(invalid(
+                "too_large",
+                "That photo is too big (at most 20 MB).",
+            ));
         }
         let mime = mime
             .split(';')
@@ -621,7 +628,10 @@ impl House {
             .trim()
             .to_ascii_lowercase();
         if !PHOTO_TYPES.contains(&mime.as_str()) {
-            return Err(invalid("Only photos (JPEG, PNG, WebP, GIF, HEIC)."));
+            return Err(invalid(
+                "photo_type",
+                "Only photos (JPEG, PNG, WebP, GIF, HEIC).",
+            ));
         }
         let photo = Photo {
             id: hex::encode(rand::random::<[u8; 16]>()),

@@ -1,9 +1,10 @@
 // The JSON API (docs/API.md). Every write carries X-HouseOps: 1; nothing is cached here.
 
 export class ApiError extends Error {
-  constructor(status, message, candidates) {
+  constructor(status, message, candidates, code) {
     super(message);
     this.status = status;
+    this.code = code || '';
     this.candidates = candidates || [];
   }
 }
@@ -31,7 +32,7 @@ async function call(method, path, body, isForm) {
   if (text) {
     try { data = JSON.parse(text); } catch (e) { data = null; }
   }
-  if (!res.ok) throw new ApiError(res.status, (data && data.error) || res.statusText || String(res.status), data && data.candidates);
+  if (!res.ok) throw new ApiError(res.status, (data && data.error) || res.statusText || String(res.status), data && data.candidates, data && data.code);
   return data;
 }
 

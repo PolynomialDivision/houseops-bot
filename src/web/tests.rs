@@ -193,18 +193,29 @@ async fn writes_need_the_header_and_items_round_trip() {
     assert_eq!(item["reporter"], "@kim:example.org");
     let id = item["id"].as_i64().unwrap();
 
-    // a point outside its room, a place the building does not have, an unknown field
-    for (bad, why) in [
+    // a point outside its room, a place the building does not have (both with a code the page
+    // has words for), an unknown field
+    for (bad, why, code) in [
         (
             json!({"title": "x", "place": "1-k", "point": [6.0, 1.0]}),
             "not in that place",
+            json!("point_outside"),
         ),
-        (json!({"title": "x", "place": "9-z"}), "no place"),
-        (json!({"title": "x", "colour": "red"}), "unknown field"),
+        (
+            json!({"title": "x", "place": "9-z"}),
+            "no place",
+            json!("no_place"),
+        ),
+        (
+            json!({"title": "x", "colour": "red"}),
+            "unknown field",
+            Value::Null,
+        ),
     ] {
         let (status, body) = send(&site, Method::POST, "/api/items", KIM, bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert!(body["error"].as_str().unwrap().contains(why), "{body}");
+        assert_eq!(body["code"], code, "{body}");
     }
     // quick add: a place several rooms fit names them
     let (status, body) = send(
@@ -501,21 +512,31 @@ async fn a_photo_round_trips() {
     let id = item["id"].as_i64().unwrap();
     let boundary = "x-boundary";
     let png = b"\x89PNG\r\n\x1a\nnot really";
-    let mut body = format!(
-        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../crack.png\"\r\nContent-Type: image/png\r\n\r\n"
-    )
-    .into_bytes();
-    body.extend_from_slice(png);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    let mut req = request(Method::POST, &format!("/api/items/{id}/photos"), KIM, None);
-    req.headers_mut().insert(
-        header::CONTENT_TYPE,
-        format!("multipart/form-data; boundary={boundary}")
-            .parse()
-            .unwrap(),
-    );
-    *req.body_mut() = HttpBody::from(body);
-    let (status, photo) = call(&site, req).await;
+    let upload = |file: &[u8]| {
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../crack.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(file);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut req = request(Method::POST, &format!("/api/items/{id}/photos"), KIM, None);
+        req.headers_mut().insert(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}")
+                .parse()
+                .unwrap(),
+        );
+        *req.body_mut() = HttpBody::from(body);
+        req
+    };
+    // a little too large, and more than the server reads at all
+    for more in [1, 1024 * 1024] {
+        let large = vec![0; crate::house::MAX_PHOTO_BYTES + more];
+        let (status, refused) = call(&site, upload(&large)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["code"], "too_large", "{refused}");
+    }
+    let (status, photo) = call(&site, upload(png)).await;
     assert_eq!(status, StatusCode::CREATED, "{photo}");
     assert_eq!(photo["file_name"], "crack.png");
     let url = photo["url"].as_str().unwrap().to_owned();
@@ -668,5 +689,40 @@ fn every_text_of_the_page_is_there_in_every_language() {
             }
             assert_eq!(own, wanted, "{lang}: {key}");
         }
+    }
+}
+
+/// Every code an error of the API can have has the page's words, or those of a page refused.
+#[test]
+fn every_error_code_has_words() {
+    let tables = strings();
+    let mut codes = BTreeSet::new();
+    for source in [
+        include_str!("../store.rs"),
+        include_str!("../house.rs"),
+        include_str!("../web.rs"),
+        include_str!("api.rs"),
+        include_str!("qr.rs"),
+    ] {
+        for call in ["invalid(", "not_found(", ".code("] {
+            for rest in source.split(call).skip(1) {
+                let text = rest.trim_start().strip_prefix('"');
+                let code = text.and_then(|t| t.split_once('"')).map_or("", |(c, _)| c);
+                if !code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    codes.insert(code);
+                }
+            }
+        }
+    }
+    assert!(
+        codes.contains("no_item") && codes.contains("not_allowed"),
+        "{codes:?}"
+    );
+    // a sign-in that expired has its own words, and the page is never without the proxy
+    for code in codes.iter().filter(|c| !["sign_in", "proxy"].contains(c)) {
+        assert!(
+            tables[0].1.contains_key(format!("err.{code}").as_str()),
+            "{code}"
+        );
     }
 }

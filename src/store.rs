@@ -274,7 +274,7 @@ pub fn create_item(
 ) -> Result<Item> {
     let title = clean(&draft.title);
     if title.is_empty() {
-        return Err(invalid("an item needs a title"));
+        return Err(invalid("item_title", "an item needs a title"));
     }
     let place = &draft.place;
     c.execute(
@@ -325,7 +325,8 @@ pub fn change_item(
     now: DateTime<Utc>,
     today: NaiveDate,
 ) -> Result<Option<Event>> {
-    let before = item(c, id)?.ok_or_else(|| not_found(format!("There is no item #{id}.")))?;
+    let before =
+        item(c, id)?.ok_or_else(|| not_found("no_item", format!("There is no item #{id}.")))?;
     let set = |sql: &str, value: rusqlite::types::Value| -> Result<()> {
         c.execute(
             &format!("UPDATE items SET {sql} = ?1, updated_at = ?2 WHERE id = ?3"),
@@ -461,7 +462,7 @@ pub fn change_item(
                 rusqlite::Error::SqliteFailure(f, _)
                     if f.code == rusqlite::ErrorCode::ConstraintViolation =>
                 {
-                    invalid("Its maintenance plan has another open item.")
+                    invalid("plan_busy", "Its maintenance plan has another open item.")
                 }
                 e => e.into(),
             })?;
@@ -494,7 +495,8 @@ pub fn delete_item(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<String>> {
-    let it = item(c, id)?.ok_or_else(|| not_found(format!("There is no item #{id}.")))?;
+    let it =
+        item(c, id)?.ok_or_else(|| not_found("no_item", format!("There is no item #{id}.")))?;
     let photos: Vec<String> = photos_of(c, id)?.into_iter().map(|p| p.id).collect();
     c.execute("DELETE FROM photos WHERE item_id = ?1", [id])?;
     c.execute("DELETE FROM claims WHERE item_id = ?1", [id])?;
@@ -588,7 +590,7 @@ const PHOTO: &str = "SELECT id, item_id, file_name, mime, size, added_by, added_
 
 pub fn add_photo(c: &Connection, photo: &Photo) -> Result<Event> {
     let it = item(c, photo.item_id)?
-        .ok_or_else(|| not_found(format!("There is no item #{}.", photo.item_id)))?;
+        .ok_or_else(|| not_found("no_item", format!("There is no item #{}.", photo.item_id)))?;
     c.execute(
         "INSERT INTO photos (id, item_id, file_name, mime, size, added_by, added_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -621,7 +623,8 @@ pub fn remove_photo(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let it = item(c, id)?.ok_or_else(|| not_found(format!("There is no item #{id}.")))?;
+    let it =
+        item(c, id)?.ok_or_else(|| not_found("no_item", format!("There is no item #{id}.")))?;
     let gone = c.execute(
         "DELETE FROM photos WHERE id = ?1 AND item_id = ?2",
         params![photo_id, id],
@@ -810,7 +813,7 @@ pub fn add_device(
 ) -> Result<Device> {
     let name = clean(fields.name.as_deref().unwrap_or_default());
     if name.is_empty() {
-        return Err(invalid("a device needs a name"));
+        return Err(invalid("device_name", "a device needs a name"));
     }
     c.execute(
         "INSERT INTO devices (name, kind, place, point_x, point_y, place_text, maker, model, serial,
@@ -853,12 +856,13 @@ pub fn edit_device(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let before = device(c, id)?.ok_or_else(|| not_found(format!("There is no device {id}.")))?;
+    let before = device(c, id)?
+        .ok_or_else(|| not_found("no_device", format!("There is no device {id}.")))?;
     let mut after = before.clone();
     let text = |new: &Option<String>, old: &str| new.as_deref().map_or(old.to_owned(), clean);
     after.name = text(&fields.name, &before.name);
     if after.name.is_empty() {
-        return Err(invalid("a device needs a name"));
+        return Err(invalid("device_name", "a device needs a name"));
     }
     after.kind = text(&fields.kind, &before.kind);
     after.maker = text(&fields.maker, &before.maker);
@@ -918,7 +922,8 @@ pub fn set_device_state(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let d = device(c, id)?.ok_or_else(|| not_found(format!("There is no device {id}.")))?;
+    let d = device(c, id)?
+        .ok_or_else(|| not_found("no_device", format!("There is no device {id}.")))?;
     if d.state == state {
         return Ok(false);
     }
@@ -946,7 +951,8 @@ pub fn retire_device(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let d = device(c, id)?.ok_or_else(|| not_found(format!("There is no device {id}.")))?;
+    let d = device(c, id)?
+        .ok_or_else(|| not_found("no_device", format!("There is no device {id}.")))?;
     if d.retired_at.is_some() {
         return Ok(false);
     }
@@ -1071,13 +1077,13 @@ pub fn add_plan(
 ) -> Result<Plan> {
     let title = clean(f.title.as_deref().unwrap_or_default());
     if title.is_empty() {
-        return Err(invalid("a maintenance plan needs a title"));
+        return Err(invalid("plan_title", "a maintenance plan needs a title"));
     }
     let interval = f
         .interval_days
-        .ok_or_else(|| invalid("a maintenance plan needs interval_days"))?;
+        .ok_or_else(|| invalid("plan_interval", "a maintenance plan needs interval_days"))?;
     if interval == 0 {
-        return Err(invalid("interval_days: at least 1"));
+        return Err(invalid("plan_interval", "interval_days: at least 1"));
     }
     c.execute(
         "INSERT INTO plans (title, device_id, place, interval_days, lead_days, next_due, assignee,
@@ -1110,13 +1116,13 @@ pub fn edit_plan(
     actor: &str,
     now: DateTime<Utc>,
 ) -> Result<bool> {
-    let before =
-        plan(c, id)?.ok_or_else(|| not_found(format!("There is no maintenance plan {id}.")))?;
+    let before = plan(c, id)?
+        .ok_or_else(|| not_found("no_plan", format!("There is no maintenance plan {id}.")))?;
     let mut p = before.clone();
     if let Some(t) = &f.title {
         p.title = clean(t);
         if p.title.is_empty() {
-            return Err(invalid("a maintenance plan needs a title"));
+            return Err(invalid("plan_title", "a maintenance plan needs a title"));
         }
     }
     if let Some(d) = f.device_id {
@@ -1127,7 +1133,7 @@ pub fn edit_plan(
     }
     if let Some(i) = f.interval_days {
         if i == 0 {
-            return Err(invalid("interval_days: at least 1"));
+            return Err(invalid("plan_interval", "interval_days: at least 1"));
         }
         p.interval_days = i;
     }

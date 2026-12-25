@@ -23,11 +23,11 @@ pub async fn room_link(
     let places = web
         .house
         .places()
-        .ok_or_else(|| ApiError::not_found("There is no building model."))?;
+        .ok_or_else(|| ApiError::not_found("There is no building model.").code("no_building"))?;
     if !places.exists(&room) {
-        return Err(ApiError::not_found(
-            "This place is not in the building any more.",
-        ));
+        return Err(
+            ApiError::not_found("This place is not in the building any more.").code("no_place"),
+        );
     }
     Ok(Redirect::to(&format!("/#/report?place={}", encode(&room))))
 }
@@ -40,9 +40,9 @@ pub async fn device_link(
 ) -> Result<Redirect, ApiError> {
     let found = web.house.read(move |c| store::device(c, device)).await?;
     if found.is_none_or(|d| d.retired_at.is_some()) {
-        return Err(ApiError::not_found(
-            "This device is not in service any more.",
-        ));
+        return Err(
+            ApiError::not_found("This device is not in service any more.").code("no_device"),
+        );
     }
     Ok(Redirect::to(&format!("/#/report?device={device}")))
 }
